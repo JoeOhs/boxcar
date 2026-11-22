@@ -36,6 +36,8 @@ const KINDS: ChapterKind[] = ["front", "chapter", "back", "scrap"];
 const SCENE_DRAG_TYPE = "application/x-boxcar-scene";
 /** A scene dropped on this target goes into the Scrap bin, which is made if it does not exist yet. */
 const SCRAP_TARGET = "__scrap__";
+/** What the delete button calls the open section. */
+const SECTION_NOUN: Record<ChapterKind, string> = { front: "section", chapter: "chapter", back: "section", scrap: "scrap bin" };
 
 interface DragState {
   id: Id;
@@ -496,6 +498,7 @@ function ChapterDesk({
   onCloseListen,
   onMoveScene,
   onReload,
+  onDelete,
 }: {
   chapter: Chapter;
   manuscript: Manuscript;
@@ -507,10 +510,11 @@ function ChapterDesk({
   onMoveScene: (sceneId: Id, targetChapterId: Id) => void;
   /** Reloads the chapter from the database, after a correction changed it. */
   onReload: () => void;
+  /** Asks to delete this chapter (or front / back matter section). */
+  onDelete: () => void;
 }) {
   const draft = useChapterDraft(chapter);
   const { setFlusher, pushedNote, setPushedNote, ghostRequest, setGhostRequest, setChapterId } = useApp();
-  const phase = manuscriptPhase(manuscript);
   const selectedScene = draft.scenes.find((scene) => scene.id === draft.selectedId) ?? draft.scenes[0];
   // The chapter as it is on the page now (including unsaved typing), read aloud by the listening bar.
   const spoken = [draft.title.trim(), ...htmlSpeech(draft.scenes.map((s) => s.html).join(""))].filter(Boolean);
@@ -531,7 +535,7 @@ function ChapterDesk({
           <div className="flex shrink-0 items-center gap-3 border-b border-border px-6 py-2">
             <Input
               value={draft.title}
-              hint="Chapter title"
+              hint={chapter.kind === "front" ? "Title, e.g. Dedication or Foreword" : chapter.kind === "back" ? "Title, e.g. Acknowledgements or About the Author" : "Chapter title"}
               className="h-9 border-0 bg-transparent px-0 font-serif text-lg font-semibold shadow-none focus-visible:ring-0"
               onChange={(e) => draft.setTitle(e.target.value)}
             />
@@ -539,13 +543,16 @@ function ChapterDesk({
               {draft.scenes.length} {draft.scenes.length === 1 ? "scene" : "scenes"} · {draft.words.toLocaleString()} words ·{" "}
               {draft.saved ? "Saved" : "Saving..."}
             </span>
-            <Badge
-              variant="outline"
-              className="shrink-0"
-              title="Worked out from the editing passes. Finish the developmental pass to reach Revision, and every pass to reach Finalized."
+            <Button
+              size="icon"
+              variant="ghost"
+              className="shrink-0 text-muted-foreground hover:text-destructive"
+              title={`Delete this ${SECTION_NOUN[chapter.kind]}`}
+              aria-label={`Delete this ${SECTION_NOUN[chapter.kind]}`}
+              onClick={onDelete}
             >
-              Manuscript status: {MANUSCRIPT_PHASE_LABEL[phase]}
-            </Badge>
+              <Trash2 />
+            </Button>
           </div>
           {pushedNote && pushedNote.chapterId === chapter.id ? (
             <div className="flex shrink-0 items-start gap-3 border-b border-border bg-warning/10 px-6 py-2 text-sm">
@@ -635,9 +642,9 @@ function WriteBody({ manuscript }: { manuscript: Manuscript }) {
   const total = (chapters ?? []).reduce((sum, c) => sum + c.wordCount, 0);
 
   async function add(kind: ChapterKind) {
-    const defaultTitle =
-      kind === "chapter" ? "" : kind === "front" ? "Dedication" : kind === "back" ? "About the Author" : "Scrap bin";
-    const created = await createChapter(manuscript.id, kind, defaultTitle);
+    // A new section starts untitled, so the author names it (Dedication, Foreword, Acknowledgements...).
+    // Only the scrap bin has a fixed name.
+    const created = await createChapter(manuscript.id, kind, kind === "scrap" ? "Scrap bin" : "");
     setChapterId(created.id);
   }
 
@@ -673,6 +680,15 @@ function WriteBody({ manuscript }: { manuscript: Manuscript }) {
       <ScreenHeader
         title="Write"
         description={`${manuscript.title}: ${total.toLocaleString()} words${manuscript.targetWordCount ? ` of ${manuscript.targetWordCount.toLocaleString()}` : ""}`}
+        meta={
+          <Badge
+            variant="outline"
+            className="shrink-0"
+            title="Worked out from the editing passes. Finish the developmental pass to reach Revision, and every pass to reach Finalized."
+          >
+            Manuscript status: {MANUSCRIPT_PHASE_LABEL[manuscriptPhase(manuscript)]}
+          </Badge>
+        }
         actions={
           <>
             <Button
@@ -710,9 +726,6 @@ function WriteBody({ manuscript }: { manuscript: Manuscript }) {
                 <Button size="icon" variant="ghost" title="Move later in this section" onClick={() => void moveChapter(current.id, "down")}>
                   <ArrowDown />
                 </Button>
-                <Button size="icon" variant="ghost" title="Delete" onClick={() => void remove(current)}>
-                  <Trash2 />
-                </Button>
               </>
             ) : null}
           </>
@@ -731,6 +744,7 @@ function WriteBody({ manuscript }: { manuscript: Manuscript }) {
             onCloseListen={() => setListenOpen(false)}
             onMoveScene={(sceneId, target) => void moveSceneAction(sceneId, target)}
             onReload={() => setReload((value) => value + 1)}
+            onDelete={() => void remove(current)}
           />
         ) : (
           <>
