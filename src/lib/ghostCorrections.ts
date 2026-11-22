@@ -29,6 +29,11 @@ export interface CorrectionsResult {
   skipped: number;
   /** The chapters that received corrections, in book order. */
   chapters: Chapter[];
+  /**
+   * The Ghostwriter checked and the problem is no longer in the text (the flag was written
+   * against an earlier draft, or another flag's corrections already fixed it), so nothing needs changing.
+   */
+  alreadyFixed: boolean;
 }
 
 const SINGLE_QUOTES = "‘’‚‛′";
@@ -118,8 +123,11 @@ export async function requestWholeBookCorrections(
   const prompt =
     `The ${(flag.agent ?? "developmental editor").toLowerCase()} raised this flag about the whole book, not one chapter:\n"${flagText}"\n\n` +
     `Fix it with the fewest, smallest corrections to the existing text, in my voice. Do not write new scenes or sections.\n\n` +
-    `Reply with ONLY a JSON object (no prose, no code fences) with the keys "plan" and "corrections". ` +
+    `Reply with ONLY a JSON object (no prose, no code fences) with the keys "plan", "alreadyFixed" and "corrections". ` +
     `"plan" is a short note of what you decided, e.g. the one timeline every chapter now follows. ` +
+    `The flag may have been written against an earlier draft, so first check that the problem is really in the text below. ` +
+    `"alreadyFixed" is true only when it is not (nothing in the text still shows the problem), and then "corrections" is empty; otherwise false.
+` +
     `"corrections" is an array of objects with the keys "chapter", "original", "replacement" and "comment":\n` +
     `- "chapter" is the KEY number of the chapter to change, from its "=== KEY n · ... ===" heading below ` +
     `(for "=== KEY 19 · Chapter 17: The Return ===" it is 19, not 17).\n` +
@@ -130,7 +138,7 @@ export async function requestWholeBookCorrections(
     `THE BOOK IN BRIEF:\n${await bigPicture(manuscript, all)}\n\nFULL TEXT OF THE CHAPTERS CONCERNED:\n${fullText}`;
 
   const reply = await askAi(settings, systemPrompt("ghostwriter", ""), [{ role: "user", content: prompt }]);
-  const parsed = parseJson(reply, "{") as { plan?: unknown; corrections?: unknown };
+  const parsed = parseJson(reply, "{") as { plan?: unknown; alreadyFixed?: unknown; corrections?: unknown };
   if (!parsed || typeof parsed !== "object" || !Array.isArray(parsed.corrections)) {
     throw new Error("The Ghostwriter sent its corrections in the wrong shape. Try again.");
   }
@@ -202,7 +210,14 @@ export async function requestWholeBookCorrections(
   });
 
   const touched = new Set(found.map((s) => s.chapterId));
-  return { saved: found.length - byHand.length, byHand, skipped, chapters: ordered.filter((c) => touched.has(c.id)) };
+  return {
+    saved: found.length - byHand.length,
+    byHand,
+    skipped,
+    chapters: ordered.filter((c) => touched.has(c.id)),
+    // Only believed when it also proposed nothing: a reply that says both is treated as corrections.
+    alreadyFixed: parsed.alreadyFixed === true && found.length === 0,
+  };
 }
 
 /**

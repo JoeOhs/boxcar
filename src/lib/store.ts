@@ -17,7 +17,7 @@ import {
   type Workspace,
 } from "@/db/schema";
 import { BOOK_TYPES, SCENE_LIST, THREE_ACTS } from "./bookTypes";
-import { sortChapters } from "./chapters";
+import { isPart, sortChapters } from "./chapters";
 import { genreById, type Genre } from "./genres";
 import { childKind, type OutlineNode } from "./outline";
 import { seedRoadmap } from "./roadmap";
@@ -403,6 +403,7 @@ export async function createChapter(
   kind: ChapterKind,
   title: string,
   content = "",
+  options: { isPart?: boolean } = {},
 ): Promise<Chapter> {
   const same = await db.chapters.where("manuscriptId").equals(manuscriptId).filter((c) => c.kind === kind).toArray();
   const now = Date.now();
@@ -415,6 +416,7 @@ export async function createChapter(
     wordCount: countWords(content),
     status: "draft",
     order: same.length ? Math.max(...same.map((c) => c.order)) + 1 : 0,
+    ...(options.isPart && kind === "chapter" ? { isPart: true } : {}),
     createdAt: now,
     updatedAt: now,
   };
@@ -424,7 +426,7 @@ export async function createChapter(
 
 export async function saveChapter(
   id: Id,
-  changes: { title?: string; content?: string; status?: ChapterStatus },
+  changes: { title?: string; content?: string; status?: ChapterStatus; isPart?: boolean },
 ): Promise<void> {
   const patch: Partial<Chapter> = { ...changes, updatedAt: Date.now() };
   if (changes.content !== undefined) patch.wordCount = countWords(changes.content);
@@ -437,6 +439,15 @@ export async function moveChapter(chapterId: Id, direction: "up" | "down"): Prom
     if (!chapter) return;
     const all = await db.chapters.where("manuscriptId").equals(chapter.manuscriptId).toArray();
     const group = sortChapters(all.filter((c) => c.kind === chapter.kind));
+    if (isPart(chapter)) {
+      // A part moves past the whole neighbouring part, taking its own chapters with it.
+      const parts = group.filter(isPart);
+      const at = parts.findIndex((c) => c.id === chapterId);
+      const neighbour = direction === "up" ? parts[at - 1] : parts[at + 1];
+      if (!neighbour) return;
+      await placePart(group, chapter, direction === "up" ? neighbour.id : (parts[at + 2]?.id ?? null));
+      return;
+    }
     const index = group.findIndex((c) => c.id === chapterId);
     const target = direction === "up" ? index - 1 : index + 1;
     if (index < 0 || target < 0 || target >= group.length) return;
@@ -466,6 +477,38 @@ export function moveChapterTo(chapterId: Id, kind: ChapterKind, beforeId: Id | n
       for (let i = 0; i < oldGroup.length; i++) await db.chapters.update(oldGroup[i].id, { order: i });
     }
   });
+}
+
+/**
+ * Puts a part, with all of its chapters, before another part (or at the end of the
+ * chapters section when `beforeId` is null). A part always lands on a part boundary:
+ * dropped among another part's chapters it goes after that part, so it never splits one.
+ */
+export function movePartTo(partId: Id, beforeId: Id | null): Promise<void> {
+  return db.transaction("rw", db.chapters, async () => {
+    const part = await db.chapters.get(partId);
+    if (!part || !isPart(part)) return;
+    const all = await db.chapters.where("manuscriptId").equals(part.manuscriptId).toArray();
+    await placePart(sortChapters(all.filter((c) => c.kind === "chapter")), part, beforeId);
+  });
+}
+
+/** The reordering shared by `movePartTo` and `moveChapter`. `section` is the chapters section in order. */
+async function placePart(section: Chapter[], part: Chapter, beforeId: Id | null): Promise<void> {
+  const start = section.findIndex((c) => c.id === part.id);
+  if (start < 0) return;
+  let end = start + 1;
+  while (end < section.length && !isPart(section[end])) end++;
+  const block = section.slice(start, end);
+  if (beforeId && block.some((c) => c.id === beforeId)) return;
+  const rest = [...section.slice(0, start), ...section.slice(end)];
+  let at = beforeId ? rest.findIndex((c) => c.id === beforeId) : rest.length;
+  if (at < 0) at = rest.length;
+  while (at < rest.length && !isPart(rest[at])) at++;
+  rest.splice(at, 0, ...block);
+  for (let i = 0; i < rest.length; i++) {
+    if (rest[i].order !== i) await db.chapters.update(rest[i].id, { order: i });
+  }
 }
 
 /** The Scrap bin's chapter for a manuscript, made the first time something is put in the bin. */

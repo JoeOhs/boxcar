@@ -48,6 +48,23 @@ test("workspace gating, write, autosave, reload, persistence", async ({ page, er
     await expect(page.locator("main")).toContainText("👋 مرحبا");
     await shot(page, info, "11-write-after-reload");
   });
+  await test.step("opening a chapter or part leaves the other parts' folds alone", async () => {
+    const menu = page.locator("aside").filter({ has: page.getByRole("button", { name: "Add a part" }) });
+    await menu.getByRole("button", { name: "Add a part" }).click();
+    await menu.getByRole("button", { name: "Add a part" }).click();
+    const firstFold = menu.locator("button[aria-expanded]").first();
+    await expect(firstFold).toHaveAttribute("aria-expanded", "true");
+    await firstFold.click();
+    await expect(firstFold).toHaveAttribute("aria-expanded", "false");
+    const partButtons = menu.getByTitle("A part. Drag to move it with its chapters");
+    await partButtons.nth(0).click();
+    await expect(firstFold).toHaveAttribute("aria-expanded", "false");
+    await partButtons.nth(1).click();
+    await expect(firstFold).toHaveAttribute("aria-expanded", "false");
+    await expect(menu.locator("button[aria-expanded]").nth(1)).toHaveAttribute("aria-expanded", "true");
+    await menu.getByRole("button", { name: /^1\. / }).click();
+    await expect(firstFold).toHaveAttribute("aria-expanded", "false");
+  });
   await test.step("reload within 600ms of typing (autosave flusher)", async () => {
     const ed = page.locator("[contenteditable=true]").first();
     await ed.click();

@@ -95,6 +95,11 @@ export function CorrectionsWalk({
     await settleFlagIfDone(c);
   }
 
+  async function acceptFlag() {
+    await db.suggestions.update(flagId, { status: "accepted" });
+    navigate("edit");
+  }
+
   function retry() {
     if (!flag || !manuscript) return;
     startCorrections(ai ? settingsForStage(ai, models ?? {}, "ghostwriter") : ai, aiReachable(ai, online), manuscript, flag);
@@ -179,6 +184,18 @@ export function CorrectionsWalk({
           <Button size="sm" variant="outline" onClick={() => navigate("edit")}>
             Back to the flags
           </Button>
+        </div>
+      ) : run?.alreadyFixed && !run.busy ? (
+        <div className="space-y-2">
+          <p>If you agree the text is right as it stands, accept the flag. To have the Ghostwriter look again, try again.</p>
+          <div className="flex gap-1.5">
+            <Button size="sm" onClick={() => void acceptFlag()}>
+              <Check /> Accept the flag
+            </Button>
+            <Button size="sm" variant="outline" onClick={retry}>
+              <RotateCcw /> Try again
+            </Button>
+          </div>
         </div>
       ) : run && !run.busy && run.ok === false ? null : !run ? (
         <p className="text-muted-foreground">No corrections are waiting for this flag.</p>

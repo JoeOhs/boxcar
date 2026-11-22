@@ -86,12 +86,32 @@ describe("Ghostwriter corrections for a whole-book flag", () => {
 
   it("the message says how many are ready and why the rest are by hand", () => {
     const chapters = [{ title: "Return" }] as Chapter[];
-    expect(describeResult({ saved: 2, byHand: ["missing"], skipped: 0, chapters })).toBe(
+    expect(describeResult({ saved: 2, byHand: ["missing"], skipped: 0, chapters, alreadyFixed: false })).toBe(
       "The Ghostwriter proposed 3 corrections in Return. 1 couldn't be matched to the text exactly (its wording isn't in the chapter), so it is shown for you to make by hand.",
     );
-    expect(describeResult({ saved: 0, byHand: ["missing", "repeated", "missing"], skipped: 0, chapters })).toBe(
+    expect(describeResult({ saved: 0, byHand: ["missing", "repeated", "missing"], skipped: 0, chapters, alreadyFixed: false })).toBe(
       "The Ghostwriter proposed 3 corrections in Return. None could be matched to the text exactly (its wording isn't in the chapter; the passage appears more than once), so each is shown for you to make by hand.",
     );
+  });
+
+  it("a flag the text no longer shows is reported as already fixed, not as a failure", async () => {
+    const { currentGhostRuns, startCorrections } = await import("@/lib/ghostRuns");
+    const { m, flag } = await memoir();
+    const calls = mockFetch(openAiReply(JSON.stringify({ plan: "Every chapter already says four years.", alreadyFixed: true, corrections: [] })));
+    startCorrections(S, true, m, flag);
+    await expect.poll(() => currentGhostRuns()[flag.id].busy).toBe(false);
+    expect(calls[0].body.messages.at(-1).content).toContain("written against an earlier draft");
+    expect(currentGhostRuns()[flag.id]).toMatchObject({ ok: true, alreadyFixed: true });
+    expect(currentGhostRuns()[flag.id].text).toMatch(/no longer in the text/);
+    expect((await db.suggestions.get(flag.id))?.ghostPlan).toBe("Every chapter already says four years.");
+
+    // A reply that says it is fixed but still proposes a correction is treated as a correction.
+    mockFetch(openAiReply(JSON.stringify({
+      plan: "", alreadyFixed: true,
+      corrections: [{ chapter: 3, original: "came home in 2004", replacement: "came home in 2002", comment: "" }],
+    })));
+    const result = await requestWholeBookCorrections(S, m, flag);
+    expect([result.saved, result.alreadyFixed]).toEqual([1, false]);
   });
 
   it("asking again replaces corrections still waiting; the flag is Accepted once each is settled", async () => {

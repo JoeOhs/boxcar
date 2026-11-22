@@ -294,7 +294,7 @@ function TranslationWork({ source, translation }: { source: Manuscript; translat
         </p>
         {sortChapters(translatedChapters).map((c) => {
           const original = originalFor(c);
-          const label = c.kind === "chapter" ? `${numbers.get(c.id) ?? ""}. ` : "";
+          const label = c.kind === "chapter" ? `${c.isPart ? "Part " : ""}${numbers.get(c.id) ?? ""}. ` : "";
           const state: TranslationState = c.translationState ?? "pending";
           return (
             <button

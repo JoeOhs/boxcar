@@ -52,7 +52,7 @@ function FormatBody({ manuscript }: { manuscript: Manuscript }) {
     setChoice(null);
     try {
       const all = (chapters ?? []).filter((c) => c.kind !== "scrap");
-      const body = all.filter((c) => c.kind === "chapter");
+      const body = all.filter((c) => c.kind === "chapter" && !c.isPart);
       const first = body[0] ?? all[0];
       const picked = await requestFormatPreset(ai, {
         title: manuscript.title,

@@ -261,6 +261,13 @@ export interface Chapter {
   status: ChapterStatus;
   /** Position in the book; sort ascending. */
   order: number;
+  /**
+   * True for a part divider ("Part One") in the chapters section. Parts are optional:
+   * every chapter after a part, up to the next part, belongs to it, so the book stays
+   * one ordered list. A part's own text is its opening page (an epigraph, a short
+   * introduction). Not an index, so it needed no new database version.
+   */
+  isPart?: boolean;
   /** For a translated chapter: the chapter of the original it is translated from. */
   sourceChapterId?: Id;
   /** For a translated chapter: where it is in its review. */

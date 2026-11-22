@@ -12,6 +12,8 @@ export interface GhostRun {
   busy: boolean;
   ok?: boolean;
   text?: string;
+  /** It found the problem already gone from the text, so the flag can be accepted as it is. */
+  alreadyFixed?: boolean;
 }
 
 let runs: Record<string, GhostRun> = {};
@@ -46,6 +48,9 @@ const WHY: Record<PlaceProblem, string> = {
 /** What the Ghostwriter proposed, in words: how many corrections are ready, and how many are for the author to make by hand, and why. */
 export function describeResult(result: CorrectionsResult): string {
   const total = result.saved + result.byHand.length;
+  if (total === 0 && result.alreadyFixed) {
+    return "The Ghostwriter checked the chapters and the problem is no longer in the text, so there is nothing to correct. It was probably fixed after the editor's report, by hand or by another flag's corrections.";
+  }
   if (total === 0) return "The Ghostwriter found nothing it could correct. Try again, or fix it by hand.";
   const where = result.chapters.map((c) => c.title || "Untitled").join(", ");
   let text = `The Ghostwriter proposed ${total} ${total === 1 ? "correction" : "corrections"} in ${where}.`;
@@ -70,7 +75,8 @@ export function startCorrections(settings: AiSettings | null | undefined, reacha
   set(flag.id, { busy: true });
   requestWholeBookCorrections(settings, manuscript, flag).then(
     (result) => {
-      set(flag.id, { busy: false, ok: result.saved + result.byHand.length > 0, text: describeResult(result) });
+      const proposed = result.saved + result.byHand.length > 0;
+      set(flag.id, { busy: false, ok: proposed || result.alreadyFixed, text: describeResult(result), alreadyFixed: !proposed && result.alreadyFixed });
     },
     (e: unknown) => set(flag.id, { busy: false, ok: false, text: e instanceof Error ? e.message : "The Ghostwriter could not answer." }),
   );

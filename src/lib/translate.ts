@@ -67,6 +67,7 @@ export async function createTranslation(source: Manuscript, target: TargetLangua
         wordCount: 0,
         status: "draft" as const,
         order: c.order,
+        ...(c.isPart ? { isPart: true } : {}),
         sourceChapterId: c.id,
         translationState: "pending" as const,
         createdAt: now,
@@ -108,14 +109,15 @@ export function syncTranslationChapters(translationId: Id): Promise<number> {
           wordCount: 0,
           status: "draft",
           order: source.order,
+          ...(source.isPart ? { isPart: true } : {}),
           sourceChapterId: source.id,
           translationState: "pending",
           createdAt: now,
           updatedAt: now,
         });
         added++;
-      } else if (mine.kind !== source.kind || mine.order !== source.order) {
-        await db.chapters.update(mine.id, { kind: source.kind, order: source.order });
+      } else if (mine.kind !== source.kind || mine.order !== source.order || !!mine.isPart !== !!source.isPart) {
+        await db.chapters.update(mine.id, { kind: source.kind, order: source.order, isPart: !!source.isPart });
       }
     }
     return added;
