@@ -222,6 +222,13 @@ export interface UniverseNode {
   fields: UniverseField[];
   /** Ids of the other Universe nodes this one connects to. */
   links: Id[];
+  /**
+   * Other words for it in the manuscript ("Zé" for "José Caetano"), added by linking a word in
+   * Write. The name and every alias are its mentions: wherever they appear in the book counts.
+   */
+  aliases?: string[];
+  /** The colour the author chose for this node; absent means its kind's colour. */
+  color?: string;
   /** An artistic rendering of the node (a character portrait, a location's landscape), uploaded or made by the image AI. */
   image?: Blob;
   createdAt: Timestamp;

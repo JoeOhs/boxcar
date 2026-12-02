@@ -46,6 +46,9 @@ interface AppState {
   /** A developmental flag sent to the Ghostwriter: the Write screen opens it and the Ghostwriter starts writing. */
   ghostRequest: GhostRequest | null;
   setGhostRequest: (request: GhostRequest | null) => void;
+  /** A Universe node to open when the Universe screen shows (e.g. from a word right-clicked in Write). */
+  universeFocus: Id | null;
+  setUniverseFocus: (id: Id | null) => void;
   theme: Theme;
   toggleTheme: () => void;
 }
@@ -73,6 +76,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [pickedId, setPickedId] = useState<Id | null>(null);
   const [pushedNote, setPushedNote] = useState<{ chapterId: Id; text: string } | null>(null);
   const [ghostRequest, setGhostRequest] = useState<GhostRequest | null>(null);
+  const [universeFocus, setUniverseFocus] = useState<Id | null>(null);
   const online = useOnline();
   // The Write screen keeps its unsaved draft here, so bringing another book to
   // the workspace saves the old one first.
@@ -177,6 +181,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
     setPushedNote,
     ghostRequest,
     setGhostRequest,
+    universeFocus,
+    setUniverseFocus,
     theme,
     toggleTheme,
   };

@@ -684,7 +684,7 @@ function ChapterDesk({
           ) : null}
           {listenOpen ? <Narrator paragraphs={spoken} language={manuscript.language} onClose={onCloseListen} /> : null}
           <EditorToolbar />
-          <WordLookupArea className="min-h-0 flex-1 overflow-y-auto">
+          <WordLookupArea className="min-h-0 flex-1 overflow-y-auto" manuscriptId={manuscript.id}>
             <div className="mx-auto max-w-2xl space-y-4 px-6 py-6">
               <header className={cn("pb-2", partPage && "pt-8 text-center")}>
                 <p className="text-[11px] font-medium uppercase tracking-widest text-muted-foreground">{eyebrow}</p>

@@ -1,7 +1,19 @@
 import { fileURLToPath, URL } from "node:url";
-import { defineConfig, type ProxyOptions } from "vite";
+import { defineConfig, type Plugin, type ProxyOptions } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
+import { ensureDictionary } from "./scripts/build-dictionary.mjs";
+
+/**
+ * Makes the offline dictionary (public/dictionary/wordnet.json) from WordNet before the dev
+ * server or a build starts, when it is missing or out of date. See scripts/build-dictionary.mjs.
+ */
+const offlineDictionary: Plugin = {
+  name: "offline-dictionary",
+  buildStart() {
+    ensureDictionary();
+  },
+};
 
 /**
  * Forwards /__ollama-cloud/* to https://ollama.com/*, which a page cannot call directly
@@ -25,7 +37,7 @@ const ollamaCloudProxy: Record<string, ProxyOptions> = {
 export default defineConfig({
   // Relative base so the bundle also works when opened from a desktop wrapper.
   base: "./",
-  plugins: [react(), tailwindcss()],
+  plugins: [offlineDictionary, react(), tailwindcss()],
   resolve: {
     alias: {
       "@": fileURLToPath(new URL("./src", import.meta.url)),

@@ -1,7 +1,11 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
-import { Search, X } from "lucide-react";
+import { useEffect, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
+import { Network, Search, X } from "lucide-react";
+import type { Id } from "@/db/schema";
 import { isSingleWord, lookupWord, type WordLookup as Lookup } from "@/lib/lookup";
+import { useUniverseNodes } from "@/lib/universe";
+import { useApp } from "@/state/AppState";
 import { Button } from "@/components/ui/button";
+import { UniverseWordMenu, useUniverseMarks, wordAt, type WordTarget } from "@/components/UniverseWords";
 
 interface Picked {
   word: string;
@@ -18,13 +22,39 @@ interface Picked {
  * The button and the card stay pinned to the word while the writing block scrolls, and
  * hide while the word is out of view.
  */
-export function WordLookupArea({ children, className }: { children: ReactNode; className?: string }) {
+export function WordLookupArea({ children, className, manuscriptId }: { children: ReactNode; className?: string; manuscriptId?: Id }) {
   const [picked, setPicked] = useState<Picked | null>(null);
   const [open, setOpen] = useState(false);
   // The selected word's place in the text, kept so the card can follow it on scroll.
   const rangeRef = useRef<Range | null>(null);
   const areaRef = useRef<HTMLDivElement>(null);
   const hasPick = picked !== null;
+  // The book's Universe: its nodes' words are marked in the writing, and a right-click links words to nodes.
+  const nodes = useUniverseNodes(manuscriptId ?? "");
+  useUniverseMarks(areaRef, manuscriptId ? nodes : undefined);
+  const { navigate, setUniverseFocus } = useApp();
+  const [menu, setMenu] = useState<WordTarget | null>(null);
+  const [notice, setNotice] = useState<{ text: string; nodeId: Id } | null>(null);
+  useEffect(() => {
+    if (!notice) return;
+    const timer = window.setTimeout(() => setNotice(null), 6000);
+    return () => window.clearTimeout(timer);
+  }, [notice]);
+
+  /** A right-click on a word opens the Universe menu for it (the word is selected, so it is clear which). */
+  function openMenu(e: ReactMouseEvent) {
+    if (!manuscriptId || !areaRef.current) return;
+    const target = wordAt(areaRef.current, e.clientX, e.clientY, nodes ?? []);
+    if (!target) return;
+    e.preventDefault();
+    const selection = window.getSelection();
+    selection?.removeAllRanges();
+    selection?.addRange(target.range);
+    rangeRef.current = null;
+    setPicked(null);
+    setOpen(false);
+    setMenu(target);
+  }
 
   /** Measures where the selected word is on screen now, and whether the writing block shows it. */
   function place(word: string, range: Range): Picked {
@@ -61,8 +91,51 @@ export function WordLookupArea({ children, className }: { children: ReactNode; c
   }
 
   return (
-    <div ref={areaRef} className={className} onMouseUp={readSelection} onKeyUp={readSelection} onScroll={follow}>
+    <div
+      ref={areaRef}
+      className={className}
+      // A right-click's mouse-up is the menu's, not a selection to look up.
+      onMouseUp={(e) => e.button !== 2 && readSelection()}
+      onKeyUp={readSelection}
+      onScroll={follow}
+      onContextMenu={openMenu}
+    >
       {children}
+      {menu && manuscriptId ? (
+        <UniverseWordMenu
+          manuscriptId={manuscriptId}
+          target={menu}
+          nodes={nodes ?? []}
+          onLookUp={
+            isSingleWord(menu.text)
+              ? () => {
+                  rangeRef.current = menu.range;
+                  setPicked(place(menu.text, menu.range));
+                  setOpen(true);
+                }
+              : undefined
+          }
+          onClose={() => setMenu(null)}
+          onDone={(text, nodeId) => setNotice({ text, nodeId })}
+        />
+      ) : null}
+      {notice ? (
+        <div role="status" className="fixed bottom-6 left-1/2 z-50 flex -translate-x-1/2 items-center gap-3 rounded-lg border border-border bg-card px-4 py-2 text-sm shadow-lg">
+          <Network className="size-4 shrink-0 text-muted-foreground" />
+          <span>{notice.text}</span>
+          <Button
+            size="sm"
+            variant="outline"
+            className="h-7"
+            onClick={() => {
+              setUniverseFocus(notice.nodeId);
+              navigate("universe");
+            }}
+          >
+            Open
+          </Button>
+        </div>
+      ) : null}
       {picked && !open && !picked.hidden ? (
         <Button
           size="sm"
@@ -151,7 +224,7 @@ function LookupCard({
       <div className="flex shrink-0 items-start justify-between gap-2 border-b border-border px-4 py-3">
         <div className="min-w-0">
           <h2 className="truncate font-serif text-base font-semibold">{result?.word ?? word}</h2>
-          {result?.phonetic ? <p className="text-xs text-muted-foreground">{result.phonetic}</p> : null}
+          {result?.base ? <p className="text-xs text-muted-foreground">form of “{result.base}”</p> : null}
         </div>
         <Button size="icon" variant="ghost" className="size-7 shrink-0" title="Close" onClick={onClose}>
           <X />
@@ -205,6 +278,9 @@ function LookupCard({
                 </>
               ) : null}
             </section>
+            <p className="text-[10px] text-muted-foreground">
+              {result.source === "offline" ? "From WordNet, built into Boxcar: works offline." : "From dictionaryapi.dev and Datamuse (online)."}
+            </p>
           </>
         ) : null}
       </div>
