@@ -39,6 +39,9 @@ import { AgentChat } from "@/components/AgentChat";
 import { flagRequestPrompt } from "@/components/Ghostwriter";
 import { briefOrder, citedChapters, expandChapterRefs, settleFlagIfDone } from "@/lib/ghostCorrections";
 import { startCorrections, useGhostRuns, type GhostRun } from "@/lib/ghostRuns";
+import { changedSince } from "@/lib/staleFlags";
+import { categoryOf } from "@/lib/chapterSummary";
+import type { GenreCategory } from "@/lib/genres";
 import { applyProblem, applySuggestion } from "@/lib/suggestions";
 import { NoManuscript } from "@/components/NoManuscript";
 import { ScreenHeader } from "@/components/ScreenHeader";
@@ -70,6 +73,23 @@ const flagCount = (n: number) => `${n} ${n === 1 ? "flag" : "flags"}`;
 
 /** A flag about the book as a whole rather than one chapter; the editors start its text with "Whole book:". */
 const isWholeBook = (s: Suggestion) => s.comment.startsWith("Whole book:");
+
+/** A line on a waiting flag whose chapters have changed since the editors read them: it may already be fixed. */
+function StaleMarker({ flag, ordered, kind }: { flag: Suggestion; ordered: Chapter[]; kind: GenreCategory }) {
+  if (flag.status !== "pending") return null;
+  const changed = changedSince(flag, ordered, kind);
+  if (changed.length === 0) return null;
+  const names = changed.map((c) => c.title || "Untitled").join(", ");
+  return (
+    <p className="flex items-start gap-1.5 rounded bg-warning/10 px-2 py-1 text-xs" title="The flag describes the text as the editors read it.">
+      <History className="mt-0.5 size-3.5 shrink-0 text-warning" />
+      <span>
+        <span className="font-medium">Text changed since this flag:</span> {names}. It may already be fixed; check before working on it.
+      </span>
+    </p>
+  );
+}
+
 const flagText = (s: Suggestion) => s.comment.replace(/^Whole book:\s*/, "");
 
 /**
@@ -423,6 +443,7 @@ export function DevelopmentalReport({
                       )}
                     </p>
                     <p>{clean(note)}</p>
+                    <StaleMarker flag={note} ordered={briefOrder(chapters ?? [])} kind={categoryOf(manuscript)} />
                     <div className="flex flex-wrap gap-1.5 opacity-70 transition-opacity group-hover:opacity-100 focus-within:opacity-100">
                       <Button size="sm" onClick={() => onPush(note)}>
                         <PenLine /> Push to writing space
@@ -721,6 +742,7 @@ function FlagsPane({
   /** Where the Ghostwriter is with each whole-book flag sent to it, by flag id. */
   ghostRuns: Record<string, GhostRun>;
 }) {
+  const { manuscript } = useApp();
   const flags = useDevelopmentalFlags(chapter.manuscriptId);
   const corrections = useGhostCorrections(chapter.manuscriptId);
   const chapters = useChapters(chapter.manuscriptId);
@@ -819,6 +841,7 @@ function FlagsPane({
         </p>
         {f.original ? <p className="rounded bg-muted px-2 py-1 text-xs italic">{f.original}</p> : null}
         <p>{shown(f)}</p>
+        {manuscript ? <StaleMarker flag={f} ordered={ordered} kind={categoryOf(manuscript)} /> : null}
         {isWholeBook(f) ? ghostInfo(f) : null}
         <div className="flex flex-wrap gap-1.5">
           {pending ? (

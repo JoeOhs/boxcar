@@ -32,23 +32,40 @@ const server = [path.join(process.resourcesPath, "server"), path.join(__dirname,
 const hasServer = Boolean(server);
 let child = null;
 
-function open(home) {
-  const window = new BrowserWindow({
-    width: 1280,
-    height: 800,
-    autoHideMenuBar: true,
-    webPreferences: { contextIsolation: true, sandbox: true },
-  });
+// The app's own windows: a research item opens in a window of its own ("#research=<id>" on the
+// app's address, see src/lib/researchWindow.ts). Any other address opens in the browser.
+const OWN_WINDOW = /#research=/;
+const WINDOW_PREFERENCES = { contextIsolation: true, sandbox: true };
+
+function guard(window, home) {
   window.webContents.setWindowOpenHandler(({ url }) => {
+    if (url.startsWith(home) && OWN_WINDOW.test(url)) {
+      return {
+        action: "allow",
+        overrideBrowserWindowOptions: { width: 1180, height: 840, autoHideMenuBar: true, webPreferences: WINDOW_PREFERENCES },
+      };
+    }
     if (/^https?:/.test(url) && !url.startsWith(home)) shell.openExternal(url);
     return { action: "deny" };
   });
+  // A research window follows the same rules as the main window.
+  window.webContents.on("did-create-window", (child) => guard(child, home));
   window.webContents.on("will-navigate", (event, url) => {
     if (!url.startsWith(home)) {
       event.preventDefault();
       if (/^https?:/.test(url)) shell.openExternal(url);
     }
   });
+}
+
+function open(home) {
+  const window = new BrowserWindow({
+    width: 1280,
+    height: 800,
+    autoHideMenuBar: true,
+    webPreferences: WINDOW_PREFERENCES,
+  });
+  guard(window, home);
   window.loadURL(home);
   return window;
 }

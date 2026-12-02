@@ -340,6 +340,11 @@ export interface Suggestion {
   forFlag?: Id;
   /** On a whole-book flag sent to the Ghostwriter: its plan for the fix (e.g. the one timeline every chapter follows). */
   ghostPlan?: string;
+  /**
+   * On a developmental flag: a short fingerprint of each chapter it is about, taken when the
+   * editors wrote it, so the flags pane can mark a flag whose chapters have changed since.
+   */
+  textPrints?: Record<Id, string>;
 }
 
 /** The AI staff: each role of the publishing house. "dev-editor" is the developmental (structural) editor, "line-editor" the line editor, "copy-editor" the copy editor. */
@@ -353,6 +358,12 @@ export interface AgentMessage {
   /** "user" is the author; "agent" is the AI role's reply. */
   from: "user" | "agent";
   text: string;
+  /** A conversation with the Researcher about one research item: that item. */
+  researchId?: Id;
+  /** The passage of the research item the author selected and asked about. */
+  quote?: string;
+  /** On a Ghostwriter answer: which research it was given, e.g. "Used research: Muay Thai camps (2 passages) · summaries of 3 items". */
+  researchUsed?: string;
   createdAt: Timestamp;
 }
 
@@ -438,6 +449,14 @@ export interface RoadmapCard {
 
 export type ResearchKind = "note" | "link" | "file";
 
+/** A research item's summary card: what it covers, in two or three sentences, for the Ghostwriter. */
+export interface ResearchCard {
+  text: string;
+  /** Fingerprint of the title and text it was written from; a different one means it is stale. */
+  sourceHash: string;
+  createdAt: Timestamp;
+}
+
 /** One item in a manuscript's research repository, kept beside the writing desk. */
 export interface ResearchNote {
   id: Id;
@@ -450,6 +469,22 @@ export interface ResearchNote {
   url: string;
   /** When true the Ghostwriter reads this item as background for the book. */
   shareWithGhostwriter: boolean;
+  /**
+   * A Researcher report not yet kept: "researching" while the Researcher works, "draft" once its
+   * report is back and waits for the author to keep it or discard it. Absent once kept. Only kept
+   * items are in the repository proper, and only they are read by the Ghostwriter.
+   */
+  status?: "researching" | "draft";
+  /** The topic the author gave the Researcher. */
+  topic?: string;
+  /** Why the Researcher could not finish, on a report that failed. */
+  error?: string;
+  /** How the author keeps the item: saved to the drive as Markdown or as a PDF. Absent means Markdown. */
+  format?: "md" | "pdf";
+  /** The name of the file it was imported from, for an imported file. */
+  fileName?: string;
+  /** Its summary card, written for the Ghostwriter when it is kept and redone after its text changes. */
+  card?: ResearchCard;
   createdAt: Timestamp;
   updatedAt: Timestamp;
 }

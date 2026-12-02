@@ -7,7 +7,8 @@ import { settingsForStage, useEditModels } from "@/lib/editing";
 import { genreById, genreContext } from "@/lib/genres";
 import { useChapters, useOnline, useResearchNotes } from "@/lib/hooks";
 import { outlineToText } from "@/lib/outline";
-import { researchContext } from "@/lib/research";
+import { useResearchCards } from "@/lib/researchCards";
+import { describeUse, researchFor } from "@/lib/researchRetrieval";
 import { useOutlineItems } from "@/lib/hooks";
 import { htmlToText } from "@/lib/text";
 import { universeToText, useUniverseNodes } from "@/lib/universe";
@@ -111,6 +112,8 @@ export function Ghostwriter({
   const online = useOnline();
   const reachable = aiReachable(ai, online);
   const research = useResearchNotes(manuscript.id);
+  // Each kept research item's summary card is written (or redone after its text changes) in the background.
+  useResearchCards(research, ai, reachable);
   const nodes = useUniverseNodes(manuscript.id);
   const outline = useOutlineItems(manuscript.id);
   const chapters = useChapters(manuscript.id);
@@ -159,7 +162,8 @@ export function Ghostwriter({
     endRef.current?.scrollIntoView({ block: "end" });
   }, [messages?.length, busy]);
 
-  function context(): string {
+  /** Everything the Ghostwriter is given for a request; `research` is the research chosen for that request. */
+  function context(research: string): string {
     const manuscriptText = (chapters ?? [])
       .filter((chapter) => chapter.kind !== "scrap")
       .map((chapter) => `${chapter.title || "Untitled"}:\n${htmlToText(chapter.content)}`)
@@ -174,7 +178,7 @@ export function Ghostwriter({
       `Title: ${manuscript.title}`,
       genreContext(genreById(manuscript.genre)),
       manuscript.description.trim() ? `Description: ${manuscript.description}` : "",
-      research ? researchContext(research) : "",
+      research,
       nodes && nodes.length > 0 ? `THE UNIVERSE (characters, places, situations and the wider world):\n${universeToText(nodes)}` : "",
       outline && outline.length > 0 ? `THE OUTLINE:\n${outlineToText(outline)}` : "",
       manuscriptText ? `THE WORKING MANUSCRIPT (read-only):\n${manuscriptText}` : "",
@@ -213,7 +217,11 @@ export function Ghostwriter({
         content: message.text,
       }));
       while (turns.length > 0 && turns[0].role !== "user") turns.shift();
-      const reply = await askAi(models ? settingsForStage(ai, models, "ghostwriter") : ai, systemPrompt("ghostwriter", context()), turns);
+      // The research passages chosen for this request: what was asked (counted twice), the chapter, and the end of the scene.
+      const sceneTail = scenes.map((scene) => htmlToText(scene.html)).join("\n").slice(-1500);
+      const chosen = researchFor(research ?? [], `${content}\n${content}\n${chapterTitle}\n${sceneTail}`);
+      const reply = await askAi(models ? settingsForStage(ai, models, "ghostwriter") : ai, systemPrompt("ghostwriter", context(chosen.text)), turns);
+      const researchUsed = describeUse(chosen.used);
       await db.agentMessages.add({
         id: newId(),
         manuscriptId: manuscript.id,
@@ -221,6 +229,7 @@ export function Ghostwriter({
         from: "agent",
         text: reply,
         createdAt: Date.now(),
+        ...(researchUsed ? { researchUsed } : {}),
       });
       setGhost({ flagId, sceneId: selectedSceneId ?? null, full: reply, shown: 0, done: false });
     } catch (e) {
@@ -333,6 +342,9 @@ export function Ghostwriter({
               )}
             >
               {message.text}
+              {message.researchUsed ? (
+                <span className="mt-1 block border-t border-border/60 pt-1 text-[10px] text-muted-foreground">{message.researchUsed}</span>
+              ) : null}
             </div>
           </div>
         ))}

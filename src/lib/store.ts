@@ -583,10 +583,12 @@ export async function createResearchNote(
   title: string,
   content = "",
   url = "",
+  /** Chosen ahead when the item's window opens before the item is made. */
+  id: Id = newId(),
 ): Promise<ResearchNote> {
   const now = Date.now();
   const note: ResearchNote = {
-    id: newId(),
+    id,
     manuscriptId,
     kind,
     title: title.trim() || "Untitled research",
@@ -602,13 +604,18 @@ export async function createResearchNote(
 
 export async function patchResearchNote(
   id: Id,
-  changes: Partial<Pick<ResearchNote, "title" | "content" | "url" | "shareWithGhostwriter">>,
+  changes: Partial<Pick<ResearchNote, "title" | "content" | "url" | "shareWithGhostwriter" | "format">>,
 ): Promise<void> {
   await db.researchNotes.update(id, { ...changes, updatedAt: Date.now() });
 }
 
+/** Deletes a research item and the conversation about it. */
 export async function deleteResearchNote(id: Id): Promise<void> {
-  await db.researchNotes.delete(id);
+  await db.transaction("rw", db.researchNotes, db.agentMessages, async () => {
+    await db.researchNotes.delete(id);
+    const talk = await db.agentMessages.filter((m) => m.researchId === id).primaryKeys();
+    await db.agentMessages.bulkDelete(talk);
+  });
 }
 
 // ---------------------------------------------------------------------------

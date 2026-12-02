@@ -5,6 +5,7 @@ import { categoryOf, ensureSummaries, hasFreshSummary } from "./chapterSummary";
 import type { GenreCategory } from "./genres";
 import { chapterLabel, numberChapters, sortChapters } from "./chapters";
 import { genreById, genreContext } from "./genres";
+import { printsFor } from "./staleFlags";
 import { htmlToText } from "./text";
 
 /**
@@ -188,6 +189,8 @@ export async function runDevelopmentalReview(
       if (!text) continue;
       const number = typeof chapter === "number" ? Math.floor(chapter) : 0;
       const target = chapters[number - 1] ?? chapters[0];
+      // Each "[n]" is saved with its chapter's name now, while the numbering still matches what the editors read.
+      const saved = expandChapterRefs(number >= 1 && chapters[number - 1] ? text : `Whole book: ${text}`, chapters);
       found.push({
         id: newId(),
         chapterId: target.id,
@@ -198,8 +201,9 @@ export async function runDevelopmentalReview(
         kind: "note",
         original: "",
         replacement: "",
-        // Each "[n]" is saved with its chapter's name now, while the numbering still matches what the editors read.
-        comment: expandChapterRefs(number >= 1 && chapters[number - 1] ? text : `Whole book: ${text}`, chapters),
+        comment: saved,
+        // The text the editors read, so a flag whose chapters change later can be marked.
+        textPrints: printsFor({ chapterId: target.id, comment: saved }, chapters),
         agent: agent.name,
         status: "pending",
         createdAt: now + found.length,
