@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import { BookOpen, CircleHelp, Image as ImageIcon, Link2, Network, Palette, Plus, Search, Sparkles, Trash2, Upload, X } from "lucide-react";
-import type { Manuscript, UniverseField, UniverseNode, UniverseNodeKind } from "@/db/schema";
+import { BookOpen, CircleHelp, Image as ImageIcon, Link2, Network, Palette, Plus, Search, Sparkles, StickyNote, Trash2, Upload, X } from "lucide-react";
+import type { CorkNote, Manuscript, UniverseField, UniverseNode, UniverseNodeKind } from "@/db/schema";
 import { aiReachable, useAiSettings } from "@/lib/ai";
 import { genreById, genreContext } from "@/lib/genres";
 import { useChapters, useOnline, useOutlineItems } from "@/lib/hooks";
@@ -33,7 +33,8 @@ import {
 import { cn } from "@/lib/utils";
 import { useApp } from "@/state/AppState";
 import { AgentChat } from "@/components/AgentChat";
-import { CorkBoard } from "@/components/CorkBoard";
+import { NoteCard } from "@/components/NoteCard";
+import { createNote, deleteNote, patchNote, placeBoardNotes, placeOfLink, useUniverseNotes } from "@/lib/universeNotes";
 import { UniverseGraph } from "@/components/UniverseGraph";
 import { NoManuscript } from "@/components/NoManuscript";
 import { ScreenHeader } from "@/components/ScreenHeader";
@@ -528,6 +529,11 @@ function UniverseHelp({ genreGuide }: { genreGuide: string }) {
             "Or tick nodes under Connects to on the card.",
             "In Write, right-click a word and link it to a node: it then counts everywhere it appears.",
           ])}
+          {section("Notes", [
+            "New note adds one (on the selected node, if one is selected). Drag it anywhere; click it to edit.",
+            "Up to 280 characters each, with a colour and tags. Shift-drag from a note to a node to attach it.",
+            "In Write, select a passage, right-click and choose Link to a note: the note gets a bookmark that opens it.",
+          ])}
           {section("Move around", [
             "Drag the background to pan, scroll to zoom, drag a node to move it.",
             "Search finds a node; the chips at the bottom show or hide each kind.",
@@ -552,6 +558,60 @@ function UniverseBody({ manuscript, initialSelectedId = null }: { manuscript: Ma
   const [showOutliner, setShowOutliner] = useState(false);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<{ ok: boolean; text: string } | null>(null);
+  const notes = useUniverseNotes(manuscript.id);
+  const chapters = useChapters(manuscript.id);
+  const { setChapterId, setJumpTo, navigate } = useApp();
+  // A note opened from Write (the id given is a note's) is selected as a note.
+  const [selectedNoteId, setSelectedNoteId] = useState<string | null>(null);
+  const [showNotes, setShowNotes] = useState(true);
+  useEffect(() => {
+    if (initialSelectedId && notes?.some((n) => n.id === initialSelectedId)) {
+      setSelectedNoteId(initialSelectedId);
+      setSelectedId(null);
+    }
+  }, [initialSelectedId, notes === undefined]);
+  // Notes from the old Cork board get a place in the graph the first time they are shown.
+  useEffect(() => {
+    if (notes?.some((n) => !n.inGraph)) void placeBoardNotes(notes);
+  }, [notes]);
+  const selectedNote = notes?.find((n) => n.id === selectedNoteId);
+
+  function selectNode(id: string | null) {
+    setSelectedId(id);
+    if (id) setSelectedNoteId(null);
+  }
+
+  function selectNote(id: string) {
+    setSelectedNoteId(id);
+    setSelectedId(null);
+  }
+
+  /** A new note beside the selected node (attached to it), or on its own near the middle. */
+  async function addNote() {
+    const near = selectedId ? nodes?.find((n) => n.id === selectedId) : undefined;
+    const created = await createNote(manuscript.id, {
+      x: Math.round(Math.random() * 120 - 60) + 80,
+      y: Math.round(Math.random() * 120 - 60) - 40,
+      nodeId: near?.id,
+      color: near ? nodeColor(near) : undefined,
+    });
+    setShowNotes(true);
+    selectNote(created.id);
+  }
+
+  async function removeNote(id: string) {
+    if (!window.confirm("Delete this note?")) return;
+    await deleteNote(id);
+    setSelectedNoteId(null);
+  }
+
+  /** Opens a note's linked passage in Write: the chapter, scrolled to the passage, selected. */
+  function openLink(note: CorkNote) {
+    if (!note.link) return;
+    setJumpTo({ chapterId: note.link.chapterId, quote: note.link.quote });
+    setChapterId(note.link.chapterId);
+    navigate("write");
+  }
 
   const selected = nodes?.find((node) => node.id === selectedId);
   const genre = genreById(manuscript.genre);
@@ -629,14 +689,21 @@ function UniverseBody({ manuscript, initialSelectedId = null }: { manuscript: Ma
       ) : null}
       <div className="flex min-h-0 flex-1">
         <section className="relative min-w-0 flex-1 overflow-hidden bg-muted/20" aria-label="Universe graph">
-          {nodes && nodes.length > 0 ? (
+          {(nodes && nodes.length > 0) || (notes && notes.length > 0) ? (
             <UniverseGraph
               manuscriptId={manuscript.id}
               nodes={shown}
+              notes={showNotes ? (notes ?? []) : []}
               selectedId={selectedId}
+              selectedNoteId={selectedNoteId}
               focusId={focusId}
-              onSelect={setSelectedId}
+              onSelect={selectNode}
               onConnect={(from, to) => void connect(from, to)}
+              onSelectNote={selectNote}
+              onMoveNote={(id, x, y) => void patchNote(id, { x, y })}
+              onAttachNote={(noteId, nodeId) => void patchNote(noteId, { nodeId })}
+              placeOf={(note) => (note.link ? placeOfLink(chapters ?? [], note.link, manuscript.format.trimSize) : null)}
+              onOpenLink={openLink}
             />
           ) : null}
 
@@ -680,6 +747,14 @@ function UniverseBody({ manuscript, initialSelectedId = null }: { manuscript: Ma
                 <Plus /> New node
               </Button>
             </div>
+            <Button
+              variant="outline"
+              className="justify-start bg-card shadow-sm"
+              title={selected ? `A new note attached to ${selected.name || "the selected node"}` : "A new note floating in the Universe"}
+              onClick={() => void addNote()}
+            >
+              <StickyNote /> New note{selected ? ` on ${selected.name.trim() || "this node"}` : ""}
+            </Button>
           </div>
 
           <div className="absolute bottom-3 left-3 flex max-w-[60%] flex-wrap gap-1" aria-label="Show or hide kinds">
@@ -709,9 +784,17 @@ function UniverseBody({ manuscript, initialSelectedId = null }: { manuscript: Ma
                 </button>
               );
             })}
+            <button
+              aria-pressed={showNotes}
+              title={showNotes ? "Hide notes" : "Show notes"}
+              onClick={() => setShowNotes((s) => !s)}
+              className={cn("flex items-center gap-1.5 rounded-full border border-border bg-card px-2 py-0.5 text-xs shadow-sm", !showNotes && "opacity-45")}
+            >
+              <StickyNote className="size-3" /> Notes <span className="text-muted-foreground">{notes?.length ?? 0}</span>
+            </button>
           </div>
           {/* Lets clicks through, so the search, the kind and New node above it still work. */}
-          {nodes && nodes.length === 0 ? (
+          {nodes && nodes.length === 0 && notes && notes.length === 0 ? (
             <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-2 text-sm text-muted-foreground">
               <Network className="size-8" />
               <p className="font-medium text-foreground">The Universe is empty.</p>
@@ -744,6 +827,21 @@ function UniverseBody({ manuscript, initialSelectedId = null }: { manuscript: Ma
             </div>
             <NodeEditor key={selected.id} node={selected} nodes={nodes ?? []} manuscript={manuscript} />
           </aside>
+        ) : selectedNote ? (
+          <NoteCard
+            key={selectedNote.id}
+            note={selectedNote}
+            nodes={nodes ?? []}
+            chapters={chapters ?? []}
+            manuscript={manuscript}
+            onClose={() => setSelectedNoteId(null)}
+            onDelete={() => void removeNote(selectedNote.id)}
+            onOpenLink={() => openLink(selectedNote)}
+            onOpenNode={(id) => {
+              selectNode(id);
+              setFocusId(id);
+            }}
+          />
         ) : null}
 
         {showOutliner ? (
@@ -776,14 +874,13 @@ function UniverseBody({ manuscript, initialSelectedId = null }: { manuscript: Ma
 }
 
 /**
- * The Universe screen. Its first tab is the wiki-style second brain; the second is the
- * Cork board, where AI replies sent with "Send to Universe" are pinned; the third keeps
- * the outline workshop, which the Outliner can fill from the Universe.
+ * The Universe screen. Its first tab is the graph of nodes and notes (the notes replaced the
+ * Cork board); the second keeps the outline workshop, which the Outliner can fill from the Universe.
  */
 export function Universe() {
   const { manuscript, universeFocus, setUniverseFocus } = useApp();
-  const [tab, setTab] = useState<"universe" | "cork" | "outline">("universe");
-  /** A node to open when the Universe tab shows: one just made from a cork note, or one opened from Write. */
+  const [tab, setTab] = useState<"universe" | "outline">("universe");
+  /** A node or note to open when the Universe tab shows, e.g. one opened from Write. */
   const [openNodeId, setOpenNodeId] = useState<string | null>(universeFocus);
   useEffect(() => {
     if (!universeFocus) return;
@@ -798,9 +895,6 @@ export function Universe() {
         <Button size="sm" variant={tab === "universe" ? "secondary" : "ghost"} aria-pressed={tab === "universe"} onClick={() => setTab("universe")}>
           Universe
         </Button>
-        <Button size="sm" variant={tab === "cork" ? "secondary" : "ghost"} aria-pressed={tab === "cork"} onClick={() => setTab("cork")}>
-          Cork board
-        </Button>
         <Button size="sm" variant={tab === "outline" ? "secondary" : "ghost"} aria-pressed={tab === "outline"} onClick={() => setTab("outline")}>
           Outline
         </Button>
@@ -808,15 +902,6 @@ export function Universe() {
       <div className="min-h-0 flex-1 overflow-hidden">
         {tab === "universe" ? (
           <UniverseBody key={manuscript.id + (openNodeId ?? "")} manuscript={manuscript} initialSelectedId={openNodeId} />
-        ) : tab === "cork" ? (
-          <CorkBoard
-            key={manuscript.id}
-            manuscriptId={manuscript.id}
-            onOpenNode={(nodeId) => {
-              setOpenNodeId(nodeId);
-              setTab("universe");
-            }}
-          />
         ) : (
           <Outline />
         )}

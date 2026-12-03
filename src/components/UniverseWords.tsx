@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type RefObject } from "react";
-import { ChevronRight, Link2, Network, Plus, Search, Unlink } from "lucide-react";
-import type { Id, UniverseNode, UniverseNodeKind } from "@/db/schema";
+import { Bookmark, ChevronRight, Link2, Network, Plus, Search, Unlink } from "lucide-react";
+import type { CorkNote, Id, UniverseNode, UniverseNodeKind } from "@/db/schema";
+import { createNote, noteColor, patchNote } from "@/lib/universeNotes";
 import {
   addAlias,
   createUniverseNode,
@@ -89,6 +90,46 @@ export function useUniverseMarks(root: RefObject<HTMLElement>, nodes: UniverseNo
   }, [root, nodes]);
 }
 
+/**
+ * Finds a quoted passage in the writing area's editors, the way a note's link was made: within
+ * one paragraph's text. When the passage was reworded, the start of it (its first 40 characters)
+ * is tried. Returns its range, or null.
+ */
+export function findPassage(root: HTMLElement, quote: string): Range | null {
+  const nodes = textNodes(root);
+  for (const wanted of [quote.trim(), quote.trim().slice(0, 40)]) {
+    if (!wanted) continue;
+    for (const text of nodes) {
+      const at = text.data.indexOf(wanted);
+      if (at >= 0) {
+        const range = document.createRange();
+        range.setStart(text, at);
+        range.setEnd(text, at + wanted.length);
+        return range;
+      }
+    }
+  }
+  return null;
+}
+
+/**
+ * The passage a note's link should point at: the words right-clicked or selected, widened to
+ * their sentence when they are too short to find again (a single name appears many times).
+ */
+export function passageFor(target: WordTarget): string {
+  const text = target.text.trim();
+  if (text.length >= 24) return text;
+  const container = target.range.startContainer;
+  if (!(container instanceof Text)) return text;
+  const data = container.data;
+  let start = target.range.startOffset;
+  let end = target.range.endContainer === container ? target.range.endOffset : data.length;
+  while (start > 0 && !/[.!?]/.test(data[start - 1])) start--;
+  while (end < data.length && !/[.!?]/.test(data[end - 1] ?? "")) end++;
+  const sentence = data.slice(start, end).trim();
+  return sentence.length > 160 ? sentence.slice(0, 160) : sentence || text;
+}
+
 /** What was right-clicked: the words, where they are, and the node they already mean, if any. */
 export interface WordTarget {
   text: string;
@@ -143,6 +184,8 @@ export function UniverseWordMenu({
   manuscriptId,
   target,
   nodes,
+  notes = [],
+  chapterId,
   onLookUp,
   onClose,
   onDone,
@@ -150,6 +193,10 @@ export function UniverseWordMenu({
   manuscriptId: Id;
   target: WordTarget;
   nodes: UniverseNode[];
+  /** The book's notes, any of which can be linked to this passage. */
+  notes?: CorkNote[];
+  /** The chapter the words are in, for a note's link. */
+  chapterId?: Id;
   /** Opens the dictionary for the word, when it is a single word. */
   onLookUp?: () => void;
   onClose: () => void;
@@ -157,7 +204,7 @@ export function UniverseWordMenu({
   onDone: (message: string, nodeId: Id) => void;
 }) {
   const { navigate, setUniverseFocus } = useApp();
-  const [mode, setMode] = useState<"menu" | "new" | "link">("menu");
+  const [mode, setMode] = useState<"menu" | "new" | "link" | "note">("menu");
   const [query, setQuery] = useState("");
   const menuRef = useRef<HTMLDivElement>(null);
   const word = target.text;
@@ -192,6 +239,20 @@ export function UniverseWordMenu({
   async function link(node: UniverseNode) {
     await addAlias(node, word);
     onDone(`“${word}” now means ${node.name.trim() || "Untitled"} wherever it appears.`, node.id);
+    onClose();
+  }
+
+  /** Links a note to this passage: a new one (attached to the node the words mean, if any), or one the author picks. */
+  async function linkNote(note: CorkNote | null) {
+    if (!chapterId) return;
+    const link = { chapterId, quote: passageFor(target) };
+    if (note) {
+      await patchNote(note.id, { link });
+      onDone("The note now links to this passage.", note.id);
+    } else {
+      const created = await createNote(manuscriptId, { link, nodeId: linked?.id, color: linked ? nodeColor(linked) : undefined, x: 0, y: 0 });
+      onDone("A new note links to this passage. Open it to write it.", created.id);
+    }
     onClose();
   }
 
@@ -251,6 +312,11 @@ export function UniverseWordMenu({
             <Link2 className="size-4" /> <span className="flex-1">{linked ? "Link to a different node" : "Link to an existing node"}</span>
             <ChevronRight className="size-3.5" />
           </button>
+          {chapterId ? (
+            <button role="menuitem" className={item} onClick={() => setMode("note")}>
+              <Bookmark className="size-4" /> <span className="flex-1">Link to a note</span> <ChevronRight className="size-3.5" />
+            </button>
+          ) : null}
           {onLookUp ? (
             <button
               role="menuitem"
@@ -262,6 +328,34 @@ export function UniverseWordMenu({
             >
               <Search className="size-4" /> Look up in the dictionary
             </button>
+          ) : null}
+        </div>
+      ) : mode === "note" ? (
+        <div className="space-y-1 pt-1">
+          <button role="menuitem" className={item} onClick={() => void linkNote(null)}>
+            <Plus className="size-4" /> A new note, linked here
+          </button>
+          {notes.length > 0 ? (
+            <>
+              <p className="px-2 pt-1 text-[11px] uppercase tracking-wide text-muted-foreground">Or link a note you have</p>
+              <input
+                value={query}
+                aria-label="Find a note to link"
+                placeholder="Find a note…"
+                className="w-full rounded border border-input bg-background px-2 py-1 text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                onChange={(e) => setQuery(e.target.value)}
+              />
+              {notes
+                .filter((n) => !q || n.text.toLowerCase().includes(q) || (n.tags ?? []).some((t) => t.toLowerCase().includes(q)))
+                .slice(-6)
+                .reverse()
+                .map((n) => (
+                  <button key={n.id} role="menuitem" className={cn(item, "py-1")} onClick={() => void linkNote(n)}>
+                    <span className="size-2.5 shrink-0 rounded-full" style={{ backgroundColor: noteColor(n) }} />
+                    <span className="min-w-0 flex-1 truncate">{n.text.trim() || "Empty note"}</span>
+                  </button>
+                ))}
+            </>
           ) : null}
         </div>
       ) : mode === "new" ? (

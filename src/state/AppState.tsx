@@ -49,6 +49,9 @@ interface AppState {
   /** A Universe node to open when the Universe screen shows (e.g. from a word right-clicked in Write). */
   universeFocus: Id | null;
   setUniverseFocus: (id: Id | null) => void;
+  /** A passage to show in Write (a note's link): its chapter opens, scrolled to the passage, which is selected. */
+  jumpTo: { chapterId: Id; quote: string } | null;
+  setJumpTo: (jump: { chapterId: Id; quote: string } | null) => void;
   theme: Theme;
   toggleTheme: () => void;
 }
@@ -77,6 +80,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [pushedNote, setPushedNote] = useState<{ chapterId: Id; text: string } | null>(null);
   const [ghostRequest, setGhostRequest] = useState<GhostRequest | null>(null);
   const [universeFocus, setUniverseFocus] = useState<Id | null>(null);
+  const [jumpTo, setJumpTo] = useState<{ chapterId: Id; quote: string } | null>(null);
   const online = useOnline();
   // The Write screen keeps its unsaved draft here, so bringing another book to
   // the workspace saves the old one first.
@@ -183,6 +187,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
     setGhostRequest,
     universeFocus,
     setUniverseFocus,
+    jumpTo,
+    setJumpTo,
     theme,
     toggleTheme,
   };

@@ -1,40 +1,64 @@
 import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type WheelEvent as ReactWheelEvent } from "react";
-import type { Id, UniverseNode } from "@/db/schema";
+import { Bookmark } from "lucide-react";
+import type { CorkNote, Id, UniverseNode } from "@/db/schema";
 import { nodeColor, UNIVERSE_KIND_LABEL } from "@/lib/universe";
 import { degrees, graphEdges, placeNodes, stepLayout, type GraphPoint } from "@/lib/universeGraph";
+import { noteColor, quoteSnippet, type LinkPlace } from "@/lib/universeNotes";
 import { cn } from "@/lib/utils";
 
 // Where each book's nodes were last placed, so leaving the Universe and coming back keeps the layout.
 const remembered = new Map<Id, Map<Id, GraphPoint>>();
 
+/** A note card's width in graph units. */
+export const NOTE_WIDTH = 184;
+
 type Drag =
   | { type: "pan"; startX: number; startY: number; panX: number; panY: number; moved: boolean }
   | { type: "node"; id: Id; moved: boolean }
-  | { type: "link"; from: Id; x: number; y: number };
+  | { type: "link"; from: Id; x: number; y: number }
+  | { type: "note"; id: Id; dx: number; dy: number; x: number; y: number; moved: boolean }
+  | { type: "attach"; from: Id; x: number; y: number };
 
 /**
  * The Universe as a graph: every node a coloured dot (its kind's colour, or its own), every
- * connection a line. Drag the background to move around, scroll to zoom, drag a node to move it,
- * and Shift-drag from one node to another to connect them. Clicking a node opens its card.
+ * connection a line, and the notes as small cards floating among them (a dashed line to the node
+ * a note is attached to). Drag the background to move around, scroll to zoom, drag a node or a
+ * note to move it, Shift-drag from one node to another to connect them, and Shift-drag from a
+ * note to a node to attach it. Clicking a node or a note opens its card.
  */
 export function UniverseGraph({
   manuscriptId,
   nodes,
+  notes = [],
   selectedId,
+  selectedNoteId = null,
   focusId,
   onSelect,
   onConnect,
+  onSelectNote,
+  onMoveNote,
+  onAttachNote,
+  placeOf,
+  onOpenLink,
 }: {
   manuscriptId: Id;
   /** The nodes to show (already filtered by kind and search). */
   nodes: UniverseNode[];
+  notes?: CorkNote[];
   selectedId: Id | null;
+  selectedNoteId?: Id | null;
   /** A node to bring to the middle of the view, e.g. one picked from the search. */
   focusId?: Id | null;
   onSelect: (id: Id | null) => void;
   onConnect: (from: Id, to: Id) => void;
+  onSelectNote?: (id: Id) => void;
+  onMoveNote?: (id: Id, x: number, y: number) => void;
+  onAttachNote?: (noteId: Id, nodeId: Id) => void;
+  /** Where a note's link points (chapter and estimated page), for its bookmark. */
+  placeOf?: (note: CorkNote) => LinkPlace | null;
+  onOpenLink?: (note: CorkNote) => void;
 }) {
-  const svgRef = useRef<SVGSVGElement>(null);
+  const boxRef = useRef<HTMLDivElement>(null);
   const points = useMemo(() => {
     const known = remembered.get(manuscriptId) ?? new Map<Id, GraphPoint>();
     remembered.set(manuscriptId, known);
@@ -72,10 +96,10 @@ export function UniverseGraph({
   }
 
   useEffect(() => {
-    const svg = svgRef.current;
-    if (!svg) return;
+    const box = boxRef.current;
+    if (!box) return;
     const observer = new ResizeObserver(([entry]) => setSize({ width: entry.contentRect.width, height: entry.contentRect.height }));
-    observer.observe(svg);
+    observer.observe(box);
     return () => observer.disconnect();
   }, []);
 
@@ -87,12 +111,14 @@ export function UniverseGraph({
 
   /** A pointer position in graph coordinates. */
   function toGraph(clientX: number, clientY: number) {
-    const box = svgRef.current!.getBoundingClientRect();
+    const box = boxRef.current!.getBoundingClientRect();
     return {
       x: (clientX - box.left - box.width / 2 - view.x) / view.zoom,
       y: (clientY - box.top - box.height / 2 - view.y) / view.zoom,
     };
   }
+
+  const radius = (id: Id) => 7 + Math.min(10, (degree.get(id) ?? 0) * 1.5);
 
   function nodeAt(clientX: number, clientY: number): Id | null {
     const g = toGraph(clientX, clientY);
@@ -110,11 +136,15 @@ export function UniverseGraph({
     return best;
   }
 
-  const radius = (id: Id) => 7 + Math.min(10, (degree.get(id) ?? 0) * 1.5);
+  /** Where a note is drawn: where it is being dragged to, or where it was saved. */
+  function notePlace(note: CorkNote) {
+    const d = drag.current;
+    return d?.type === "note" && d.id === note.id ? { x: d.x, y: d.y } : { x: note.x, y: note.y };
+  }
 
-  function onPointerDown(e: ReactPointerEvent<SVGSVGElement>) {
+  function onPointerDown(e: ReactPointerEvent<HTMLDivElement>) {
     if (e.button !== 0) return;
-    (e.target as Element).setPointerCapture?.(e.pointerId);
+    boxRef.current?.setPointerCapture(e.pointerId);
     const id = nodeAt(e.clientX, e.clientY);
     if (id && e.shiftKey) {
       const g = toGraph(e.clientX, e.clientY);
@@ -128,12 +158,24 @@ export function UniverseGraph({
     }
   }
 
-  function onPointerMove(e: ReactPointerEvent<SVGSVGElement>) {
+  function onNotePointerDown(e: ReactPointerEvent<HTMLDivElement>, note: CorkNote) {
+    if (e.button !== 0) return;
+    e.stopPropagation();
+    boxRef.current?.setPointerCapture(e.pointerId);
+    const g = toGraph(e.clientX, e.clientY);
+    drag.current = e.shiftKey
+      ? { type: "attach", from: note.id, x: g.x, y: g.y }
+      : { type: "note", id: note.id, dx: g.x - note.x, dy: g.y - note.y, x: note.x, y: note.y, moved: false };
+    setFrame((f) => f + 1);
+  }
+
+  function onPointerMove(e: ReactPointerEvent<HTMLDivElement>) {
     const d = drag.current;
     if (!d) {
       setHoverId(nodeAt(e.clientX, e.clientY));
       return;
     }
+    const g = toGraph(e.clientX, e.clientY);
     if (d.type === "pan") {
       const dx = e.clientX - d.startX;
       const dy = e.clientY - d.startY;
@@ -142,20 +184,24 @@ export function UniverseGraph({
     } else if (d.type === "node") {
       const p = points.get(d.id);
       if (!p) return;
-      const g = toGraph(e.clientX, e.clientY);
       if (Math.hypot(g.x - p.x, g.y - p.y) > 2) d.moved = true;
       p.x = g.x;
       p.y = g.y;
       heat.current = Math.max(heat.current, 0.3);
       run();
+    } else if (d.type === "note") {
+      const x = g.x - d.dx;
+      const y = g.y - d.dy;
+      if (Math.hypot(x - d.x, y - d.y) > 1) d.moved = true;
+      drag.current = { ...d, x, y, moved: d.moved || Math.hypot(x - d.x, y - d.y) > 1 };
+      setFrame((f) => f + 1);
     } else {
-      const g = toGraph(e.clientX, e.clientY);
       drag.current = { ...d, x: g.x, y: g.y };
       setHoverId(nodeAt(e.clientX, e.clientY));
     }
   }
 
-  function onPointerUp(e: ReactPointerEvent<SVGSVGElement>) {
+  function onPointerUp(e: ReactPointerEvent<HTMLDivElement>) {
     const d = drag.current;
     drag.current = null;
     if (!d) return;
@@ -165,15 +211,20 @@ export function UniverseGraph({
       if (!d.moved) onSelect(d.id);
     } else if (d.type === "pan") {
       if (!d.moved) onSelect(null);
+    } else if (d.type === "note") {
+      if (d.moved) onMoveNote?.(d.id, Math.round(d.x), Math.round(d.y));
+      else onSelectNote?.(d.id);
+      setFrame((f) => f + 1);
     } else {
       const target = nodeAt(e.clientX, e.clientY);
-      if (target && target !== d.from) onConnect(d.from, target);
+      if (d.type === "link" && target && target !== d.from) onConnect(d.from, target);
+      if (d.type === "attach" && target) onAttachNote?.(d.from, target);
       setFrame((f) => f + 1);
     }
   }
 
-  function onWheel(e: ReactWheelEvent<SVGSVGElement>) {
-    const box = svgRef.current!.getBoundingClientRect();
+  function onWheel(e: ReactWheelEvent<HTMLDivElement>) {
+    const box = boxRef.current!.getBoundingClientRect();
     const mx = e.clientX - box.left - box.width / 2;
     const my = e.clientY - box.top - box.height / 2;
     setView((v) => {
@@ -185,24 +236,25 @@ export function UniverseGraph({
 
   const active = hoverId ?? selectedId;
   const neighbours = new Set<Id>(active ? edges.filter(([a, b]) => a === active || b === active).flat() : []);
-  const linking = drag.current?.type === "link" ? drag.current : null;
-  const linkFrom = linking ? points.get(linking.from) : undefined;
+  const dragging = drag.current;
+  const lineDrag = dragging?.type === "link" || dragging?.type === "attach" ? dragging : null;
+  const lineFrom = lineDrag?.type === "link" ? points.get(lineDrag.from) : undefined;
+  const attachFrom = lineDrag?.type === "attach" ? notes.find((n) => n.id === lineDrag.from) : undefined;
   const hovered = hoverId ? nodes.find((n) => n.id === hoverId) : undefined;
   const hoveredPoint = hoverId ? points.get(hoverId) : undefined;
+  const transform = `translate(${size.width / 2 + view.x}px, ${size.height / 2 + view.y}px) scale(${view.zoom})`;
 
   return (
-    <div className="relative size-full">
-      <svg
-        ref={svgRef}
-        role="img"
-        aria-label="The Universe as a graph of connected nodes"
-        className={cn("size-full touch-none select-none", hoverId ? "cursor-pointer" : "cursor-grab")}
-        onPointerDown={onPointerDown}
-        onPointerMove={onPointerMove}
-        onPointerUp={onPointerUp}
-        onPointerLeave={() => !drag.current && setHoverId(null)}
-        onWheel={onWheel}
-      >
+    <div
+      ref={boxRef}
+      className={cn("relative size-full touch-none select-none", hoverId ? "cursor-pointer" : "cursor-grab")}
+      onPointerDown={onPointerDown}
+      onPointerMove={onPointerMove}
+      onPointerUp={onPointerUp}
+      onPointerLeave={() => !drag.current && setHoverId(null)}
+      onWheel={onWheel}
+    >
+      <svg role="img" aria-label="The Universe as a graph of connected nodes" className="absolute inset-0 size-full">
         <g transform={`translate(${size.width / 2 + view.x} ${size.height / 2 + view.y}) scale(${view.zoom})`}>
           {edges.map(([a, b]) => {
             const pa = points.get(a);
@@ -221,8 +273,38 @@ export function UniverseGraph({
               />
             );
           })}
-          {linkFrom && linking ? (
-            <line x1={linkFrom.x} y1={linkFrom.y} x2={linking.x} y2={linking.y} className="stroke-primary" strokeDasharray="4 4" strokeWidth={1.5 / view.zoom} />
+          {/* A note's dashed line to the node it is attached to. */}
+          {notes.map((note) => {
+            const p = note.nodeId ? points.get(note.nodeId) : undefined;
+            if (!p || !nodes.some((n) => n.id === note.nodeId)) return null;
+            const at = notePlace(note);
+            return (
+              <line
+                key={`note-${note.id}`}
+                x1={at.x + NOTE_WIDTH / 2}
+                y1={at.y + 14}
+                x2={p.x}
+                y2={p.y}
+                stroke={noteColor(note)}
+                strokeOpacity={0.7}
+                strokeDasharray="4 4"
+                strokeWidth={1.2 / view.zoom}
+              />
+            );
+          })}
+          {lineFrom && lineDrag ? (
+            <line x1={lineFrom.x} y1={lineFrom.y} x2={lineDrag.x} y2={lineDrag.y} className="stroke-primary" strokeDasharray="4 4" strokeWidth={1.5 / view.zoom} />
+          ) : null}
+          {attachFrom && lineDrag ? (
+            <line
+              x1={attachFrom.x + NOTE_WIDTH / 2}
+              y1={attachFrom.y + 14}
+              x2={lineDrag.x}
+              y2={lineDrag.y}
+              stroke={noteColor(attachFrom)}
+              strokeDasharray="4 4"
+              strokeWidth={1.5 / view.zoom}
+            />
           ) : null}
           {nodes.map((node) => {
             const p = points.get(node.id);
@@ -244,6 +326,57 @@ export function UniverseGraph({
           })}
         </g>
       </svg>
+
+      {/* The notes, in the same space as the graph. */}
+      <div className="pointer-events-none absolute left-0 top-0" style={{ transform, transformOrigin: "0 0" }}>
+        {notes.map((note) => {
+          const at = notePlace(note);
+          const place = note.link ? placeOf?.(note) : null;
+          const color = noteColor(note);
+          return (
+            <div
+              key={note.id}
+              role="button"
+              tabIndex={0}
+              aria-label={`Note: ${note.text.slice(0, 60) || "empty"}`}
+              data-note={note.id}
+              onPointerDown={(e) => onNotePointerDown(e, note)}
+              onKeyDown={(e) => e.key === "Enter" && onSelectNote?.(note.id)}
+              className={cn(
+                "pointer-events-auto absolute cursor-grab space-y-1 rounded-md border bg-card px-2.5 py-2 text-[11px] leading-snug text-card-foreground shadow-sm",
+                note.id === selectedNoteId ? "border-foreground" : "border-border",
+              )}
+              style={{ left: at.x, top: at.y, width: NOTE_WIDTH, borderLeft: `3px solid ${color}` }}
+            >
+              <p className="line-clamp-5 whitespace-pre-wrap">{note.text.trim() || <span className="italic text-muted-foreground">Empty note</span>}</p>
+              {note.link ? (
+                <button
+                  type="button"
+                  title={place ? `Open in Write: ${place.chapter.title || place.label}` : "The linked chapter is gone"}
+                  disabled={!place}
+                  onPointerDown={(e) => e.stopPropagation()}
+                  onClick={() => onOpenLink?.(note)}
+                  className="flex w-full items-start gap-1 rounded bg-muted/60 px-1.5 py-1 text-left hover:bg-accent disabled:opacity-50"
+                >
+                  <Bookmark className="mt-px size-3 shrink-0" style={{ color }} />
+                  <span className="min-w-0">
+                    <span className="block font-medium">{place ? `${place.label} · about p. ${place.page}` : "Chapter deleted"}</span>
+                    {note.link.quote ? <span className="block truncate text-muted-foreground">“{quoteSnippet(note.link.quote)}”</span> : null}
+                  </span>
+                </button>
+              ) : null}
+              {note.tags && note.tags.length > 0 ? (
+                <p className="flex flex-wrap gap-1 text-[10px] text-muted-foreground">
+                  {note.tags.map((t) => (
+                    <span key={t}>#{t}</span>
+                  ))}
+                </p>
+              ) : null}
+            </div>
+          );
+        })}
+      </div>
+
       {hovered && hoveredPoint && !drag.current ? (
         <div
           className="pointer-events-none absolute z-10 rounded-md border border-border bg-card px-2 py-1 text-xs shadow-md"

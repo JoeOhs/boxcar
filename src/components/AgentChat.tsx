@@ -3,7 +3,7 @@ import { useLiveQuery } from "dexie-react-hooks";
 import { Check, Copy, Orbit, Reply, Send, Sparkles, Trash2, WifiOff, X } from "lucide-react";
 import { db, newId, type AgentMessage, type AgentRole, type Id } from "@/db/schema";
 import { aiReachable, AGENT_LABEL, askAi, systemPrompt, useAiSettings, type ChatTurn } from "@/lib/ai";
-import { createCorkNote } from "@/lib/corkboard";
+import { NOTE_LIMIT, sendReplyToUniverse } from "@/lib/universeNotes";
 import { useOnline } from "@/lib/hooks";
 import { useApp } from "@/state/AppState";
 import { Button } from "@/components/ui/button";
@@ -39,7 +39,7 @@ export function AgentChat({ manuscriptId, role, getContext, persona, model, quic
   /** The reply the author is answering, quoted above the message box. */
   const [replyTo, setReplyTo] = useState<AgentMessage | null>(null);
   /** Brief confirmation on a bubble after Copy or Send to Universe. */
-  const [done, setDone] = useState<{ id: Id; what: "copied" | "pinned" } | null>(null);
+  const [done, setDone] = useState<{ id: Id; what: "copied" | "pinned" | "node" } | null>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
 
   const messages = useLiveQuery(
@@ -54,7 +54,7 @@ export function AgentChat({ manuscriptId, role, getContext, persona, model, quic
     endRef.current?.scrollIntoView({ block: "end" });
   }, [messages?.length, busy]);
 
-  function flash(id: Id, what: "copied" | "pinned") {
+  function flash(id: Id, what: "copied" | "pinned" | "node") {
     setDone({ id, what });
     window.setTimeout(() => setDone((current) => (current?.id === id && current.what === what ? null : current)), 1600);
   }
@@ -69,8 +69,8 @@ export function AgentChat({ manuscriptId, role, getContext, persona, model, quic
   }
 
   async function sendToUniverse(m: AgentMessage) {
-    await createCorkNote(manuscriptId, m.text, role);
-    flash(m.id, "pinned");
+    const sent = await sendReplyToUniverse(manuscriptId, m.text, role);
+    flash(m.id, sent.nodeId ? "node" : "pinned");
   }
 
   function startReply(m: AgentMessage) {
@@ -168,11 +168,11 @@ export function AgentChat({ manuscriptId, role, getContext, persona, model, quic
                   <BubbleAction title="Reply to this" onClick={() => startReply(m)}>
                     <Reply />
                   </BubbleAction>
-                  <BubbleAction title="Send to Universe (pins it to the Cork board)" onClick={() => void sendToUniverse(m)}>
-                    {done?.id === m.id && done.what === "pinned" ? <Check /> : <Orbit />}
+                  <BubbleAction title={`Send to Universe: a note there, or, past ${NOTE_LIMIT} characters, a Concept node with a note attached`} onClick={() => void sendToUniverse(m)}>
+                    {done?.id === m.id && done.what !== "copied" ? <Check /> : <Orbit />}
                   </BubbleAction>
                   {done?.id === m.id ? (
-                    <span className="ml-1 text-[11px]">{done.what === "copied" ? "Copied" : "Pinned to the Cork board"}</span>
+                    <span className="ml-1 text-[11px]">{done.what === "copied" ? "Copied" : done.what === "node" ? "Added to the Universe as a node, with a note" : "Added to the Universe as a note"}</span>
                   ) : null}
                 </div>
               ) : null}

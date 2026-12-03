@@ -5,7 +5,7 @@ import {
 } from "@/db/schema";
 import { addOutlineItem, createSeries, createWorkspace, patchOutlineItem, snapshotChapter } from "@/lib/store";
 import { createUniverseNode } from "@/lib/universe";
-import { createCorkNote } from "@/lib/corkboard";
+import { createNote } from "@/lib/universeNotes";
 import { createTranslation } from "@/lib/translate";
 import { chapter, counts, seedBook } from "./helpers";
 
@@ -84,7 +84,7 @@ async function fullBook() {
   await db.researchNotes.add({ id: newId(), manuscriptId: m.id, kind: "note", title: "r", content: "", url: "", shareWithGhostwriter: true, createdAt: 1, updatedAt: 1 });
   await db.storyEntries.add({ id: newId(), manuscriptId: m.id, kind: "character", name: "a", description: "", createdAt: 1, updatedAt: 1 });
   await createUniverseNode(m.id, "character");
-  await createCorkNote(m.id, "pin me", "dev-editor");
+  await createNote(m.id, { text: "pin me", fromRole: "dev-editor" });
   const item = await addOutlineItem(m.id, null);
   await patchOutlineItem(item.id, { chapterId: c.id });
   await createTranslation(m, { code: "es", name: "Spanish" });

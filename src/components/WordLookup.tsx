@@ -5,7 +5,8 @@ import { isSingleWord, lookupWord, type WordLookup as Lookup } from "@/lib/looku
 import { useUniverseNodes } from "@/lib/universe";
 import { useApp } from "@/state/AppState";
 import { Button } from "@/components/ui/button";
-import { UniverseWordMenu, useUniverseMarks, wordAt, type WordTarget } from "@/components/UniverseWords";
+import { findPassage, UniverseWordMenu, useUniverseMarks, wordAt, type WordTarget } from "@/components/UniverseWords";
+import { useUniverseNotes } from "@/lib/universeNotes";
 
 interface Picked {
   word: string;
@@ -22,7 +23,18 @@ interface Picked {
  * The button and the card stay pinned to the word while the writing block scrolls, and
  * hide while the word is out of view.
  */
-export function WordLookupArea({ children, className, manuscriptId }: { children: ReactNode; className?: string; manuscriptId?: Id }) {
+export function WordLookupArea({
+  children,
+  className,
+  manuscriptId,
+  chapterId,
+}: {
+  children: ReactNode;
+  className?: string;
+  manuscriptId?: Id;
+  /** The chapter open in the writing area: a passage linked to a note is in it. */
+  chapterId?: Id;
+}) {
   const [picked, setPicked] = useState<Picked | null>(null);
   const [open, setOpen] = useState(false);
   // The selected word's place in the text, kept so the card can follow it on scroll.
@@ -32,9 +44,36 @@ export function WordLookupArea({ children, className, manuscriptId }: { children
   // The book's Universe: its nodes' words are marked in the writing, and a right-click links words to nodes.
   const nodes = useUniverseNodes(manuscriptId ?? "");
   useUniverseMarks(areaRef, manuscriptId ? nodes : undefined);
-  const { navigate, setUniverseFocus } = useApp();
+  const notes = useUniverseNotes(manuscriptId ?? "");
+  const { navigate, setUniverseFocus, jumpTo, setJumpTo } = useApp();
   const [menu, setMenu] = useState<WordTarget | null>(null);
+  // What a right-click menu action did, with the node or note to open.
   const [notice, setNotice] = useState<{ text: string; nodeId: Id } | null>(null);
+
+  // A note's link opened this chapter: find the passage once the text is there, scroll to it and select it.
+  useEffect(() => {
+    if (!jumpTo || jumpTo.chapterId !== chapterId) return;
+    let tries = 0;
+    const timer = window.setInterval(() => {
+      const area = areaRef.current;
+      tries++;
+      const range = area && jumpTo.quote.trim() ? findPassage(area, jumpTo.quote) : null;
+      if (!range && jumpTo.quote.trim() && tries < 20) return;
+      window.clearInterval(timer);
+      setJumpTo(null);
+      if (!range) {
+        area?.scrollTo({ top: 0 });
+        return;
+      }
+      const editor = range.startContainer.parentElement?.closest<HTMLElement>("[contenteditable=true]");
+      editor?.focus();
+      range.startContainer.parentElement?.scrollIntoView({ block: "center" });
+      const selection = window.getSelection();
+      selection?.removeAllRanges();
+      selection?.addRange(range);
+    }, 150);
+    return () => window.clearInterval(timer);
+  }, [jumpTo, chapterId]);
   useEffect(() => {
     if (!notice) return;
     const timer = window.setTimeout(() => setNotice(null), 6000);
@@ -106,6 +145,8 @@ export function WordLookupArea({ children, className, manuscriptId }: { children
           manuscriptId={manuscriptId}
           target={menu}
           nodes={nodes ?? []}
+          notes={notes ?? []}
+          chapterId={chapterId}
           onLookUp={
             isSingleWord(menu.text)
               ? () => {

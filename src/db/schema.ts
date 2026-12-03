@@ -252,12 +252,21 @@ export interface UniverseNode {
   updatedAt: Timestamp;
 }
 
-/** The paper colours a cork board note can have. */
+/** The paper colours notes had on the old Cork board; such a note shows the matching colour. */
 export type CorkNoteColor = "yellow" | "pink" | "blue" | "green";
 
+/** A note's link to a passage of the manuscript: the chapter, and the words it points at. */
+export interface NoteLink {
+  chapterId: Id;
+  /** The passage the link points at, as it read when the link was made. Empty for the chapter's start. */
+  quote: string;
+}
+
 /**
- * One note pinned to a book's Cork board, on the Universe screen. Most arrive from an
- * AI chat bubble ("Send to Universe"); the author can also pin their own.
+ * A short note in the Universe (the table is still called corkNotes: notes began on a Cork
+ * board). It floats free in the Universe graph, can be attached to a node, carries tags and a
+ * colour, and can link to a passage of the manuscript. Some arrive from an AI chat bubble
+ * ("Send to Universe"). What the author types is limited to NOTE_LIMIT characters.
  */
 export interface CorkNote {
   id: Id;
@@ -265,10 +274,17 @@ export interface CorkNote {
   text: string;
   /** The AI role whose reply this note came from; absent for a note the author wrote. */
   fromRole?: AgentRole;
-  color: CorkNoteColor;
-  /** Position of the note's top-left corner on the board, in pixels. */
+  /** A colour such as "#14b8a6", or an old Cork board paper colour. */
+  color: string;
+  /** Position in the Universe graph (graph units, 0,0 the middle). */
   x: number;
   y: number;
+  /** True once the note has a place in the graph; a note from the old Cork board is given one when first shown. */
+  inGraph?: boolean;
+  tags?: string[];
+  /** The node the note is attached to. */
+  nodeId?: Id;
+  link?: NoteLink;
   createdAt: Timestamp;
   updatedAt: Timestamp;
 }
