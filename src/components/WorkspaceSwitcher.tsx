@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from "react";
-import { Check, ChevronUp, FolderOpen, Plus } from "lucide-react";
+import { Check, ChevronUp, FolderOpen, Plus, Sparkles } from "lucide-react";
 import { createWorkspace } from "@/lib/store";
 import { cn } from "@/lib/utils";
 import { useApp } from "@/state/AppState";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { PenNameDialog } from "@/components/PenNameDialog";
 
 /**
  * The "Workspaces" button at the bottom of the left menu. It opens a small
@@ -15,6 +16,7 @@ export function WorkspaceSwitcher({ collapsed = false }: { collapsed?: boolean }
   const { workspaces, workspace, selectWorkspace, navigate } = useApp();
   const [open, setOpen] = useState(false);
   const [name, setName] = useState("");
+  const [generator, setGenerator] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -52,6 +54,7 @@ export function WorkspaceSwitcher({ collapsed = false }: { collapsed?: boolean }
 
   return (
     <div ref={rootRef} className="relative">
+      {generator ? <PenNameDialog onClose={() => setGenerator(false)} /> : null}
       {open ? (
         <div
           className={cn(
@@ -75,6 +78,15 @@ export function WorkspaceSwitcher({ collapsed = false }: { collapsed?: boolean }
               </button>
             ))}
           </div>
+          <button
+            onClick={() => {
+              setOpen(false);
+              setGenerator(true);
+            }}
+            className="flex w-full items-center gap-2 rounded-md border-t border-border px-2 pb-1 pt-2.5 text-left text-sm transition-colors hover:bg-accent"
+          >
+            <Sparkles className="size-4 shrink-0" /> Pen name generator
+          </button>
           <form
             className="flex gap-1.5 border-t border-border pt-2"
             onSubmit={(e) => {

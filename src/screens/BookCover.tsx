@@ -257,6 +257,7 @@ function BookCoverBody({ manuscript }: { manuscript: Manuscript }) {
             title={manuscript.title}
             genre={genre}
             currentName={workspace?.name ?? ""}
+            store={workspace ?? undefined}
             onChoose={async (name) => {
               if (workspace) await patchWorkspace(workspace.id, { name });
             }}

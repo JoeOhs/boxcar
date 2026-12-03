@@ -250,6 +250,7 @@ function NewManuscriptForm({
         title={title}
         genre={genre}
         currentName={workspace.name}
+        store={workspace}
         onChoose={(name) => patchWorkspace(workspace.id, { name })}
       />
 

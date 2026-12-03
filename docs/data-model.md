@@ -7,7 +7,7 @@ Relationships: `Workspace 1-* Manuscript`; `Manuscript 1-* OutlineItem`, `Chapte
 Deletes that touch several tables (`deleteWorkspace`, `deleteManuscript` and their children) run inside one Dexie transaction, so a failure part-way leaves nothing half-deleted.
 
 ## Workspace
-One author or pen name. It stores the pen name, a short bio and timestamps. It exists so manuscripts are organised by who they are published under; the pen name is also what goes into the epub author field. Every manuscript belongs to exactly one workspace.
+One author or pen name. It stores the pen name, a short bio and timestamps, and optionally the pen name workshop (`penNameWorkshop`): the reasons for a pen name, the names and places that mean something to the author, and the shortlist with a note on each name (not an index, so no new database version). It exists so manuscripts are organised by who they are published under; the pen name is also what goes into the epub author field. Every manuscript belongs to exactly one workspace.
 
 ## Manuscript
 One book inside a workspace. It stores the title, subtitle, description, language, ISBN, keywords, copyright line, status (outlining, drafting, editing, formatting, ready), a target word count, an optional genre (`genre`, the id of a genre in `src/lib/genres.ts`, fiction or non-fiction), an optional cover image, the Book Cover workshop brief (`coverBrief`) and the time of the last export. These are the fields Amazon KDP and the epub package metadata need. It also embeds the book's format settings (see below), which keeps format one-to-one with the book without a separate table.

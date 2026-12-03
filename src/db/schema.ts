@@ -24,8 +24,25 @@ export interface Workspace {
   /** The pen name shown on the title page and in the epub author field. */
   name: string;
   bio: string;
+  /** The pen name workshop for this workspace: the reasons for a pen name, the names that mean something to the author, and the shortlist. */
+  penNameWorkshop?: PenNameWorkshop;
   createdAt: Timestamp;
   updatedAt: Timestamp;
+}
+
+/** One name kept on the pen name shortlist, with the author's note on it. */
+export interface ShortlistedName {
+  name: string;
+  note: string;
+  addedAt: Timestamp;
+}
+
+export interface PenNameWorkshop {
+  /** Why the author wants a pen name (ids from PEN_NAME_REASONS in src/lib/penNames.ts). */
+  reasons: string[];
+  /** Names and places that mean something to the author, to build pen names from. They stay on this computer. */
+  personal: string[];
+  shortlist: ShortlistedName[];
 }
 
 export type ManuscriptStatus = "outlining" | "drafting" | "editing" | "formatting" | "ready";

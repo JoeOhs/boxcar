@@ -134,9 +134,11 @@ export function BookJacket({
   );
 }
 
-type MockupSize = "sm" | "lg" | "xl";
+type MockupSize = "xs" | "sm" | "lg" | "xl";
 
 const SIZE: Record<MockupSize, { box: string; title: string; author: string }> = {
+  // About the size a cover shows at in an online store's search results.
+  xs: { box: "w-12 px-1 py-1.5", title: "text-[5px]", author: "text-[4px]" },
   sm: { box: "w-24 px-2 py-3", title: "text-[10px]", author: "text-[8px]" },
   lg: { box: "w-56 px-6 py-8", title: "text-2xl", author: "text-sm" },
   xl: { box: "w-[min(26rem,80vw)] px-10 py-14", title: "text-4xl", author: "text-lg" },
