@@ -17,7 +17,7 @@ import { IMPORT_ACCEPT } from "@/lib/importFormats";
 import { genreById, type Genre } from "@/lib/genres";
 // The import code (file readers and the zip library) loads only when a file is chosen (F23).
 import type { ImportPlan } from "@/lib/importManuscript";
-import { addSeriesBookTo, createManuscript, createSeries, goalWordCount, patchManuscript, patchWorkspace } from "@/lib/store";
+import { addSeriesBookTo, createManuscript, createSeries, goalFollowsGenre, goalWordCount, patchManuscript, patchWorkspace } from "@/lib/store";
 import { countWords } from "@/lib/text";
 import { cn } from "@/lib/utils";
 import { useApp } from "@/state/AppState";
@@ -123,7 +123,7 @@ function WordGoalField({
         </div>
         <p className="pb-1.5 text-xs text-muted-foreground">
           {goal === null
-            ? `Following the ${genre ? `${genre.label.toLowerCase()} guide` : `${BOOK_TYPES[type].label.toLowerCase()} default`}: ${suggested.toLocaleString()} words.`
+            ? `Following the ${genre && goalFollowsGenre(genre, type) ? `${genre.label.toLowerCase()} guide` : `${BOOK_TYPES[type].label.toLowerCase()} default`}: ${suggested.toLocaleString()} words.`
             : `Your own goal. The suggestion was ${suggested.toLocaleString()} words.`}
         </p>
         {goal !== null ? (

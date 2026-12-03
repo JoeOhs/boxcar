@@ -185,11 +185,20 @@ export async function addSeriesBookTo(seriesId: Id): Promise<Manuscript | undefi
 const STAGE_RANK: Record<ManuscriptStatus, number> = { outlining: 0, drafting: 1, editing: 2, formatting: 3, ready: 4 };
 
 /**
- * The word-count goal a new book starts with: its genre's length, else the type's default.
+ * Whether a book's goal follows its genre: only a full-length book (a novel, or the books of a
+ * series) does, since a genre's length is a full book's. A short story or novella keeps its type's.
+ */
+export function goalFollowsGenre(genre: Genre | undefined, type: ManuscriptType): boolean {
+  return genre !== undefined && (type === "novel" || type === "series");
+}
+
+/**
+ * The word-count goal a new book starts with: its genre's length for a full-length book, else the
+ * type's default (a short story aims for about 5,000 words whatever its genre).
  * Shown as a preview while the author picks a genre, and set once the book is created.
  */
 export function goalWordCount(genre: Genre | undefined, type: ManuscriptType): number {
-  return genre?.targetWords ?? BOOK_TYPES[type].targetWords;
+  return goalFollowsGenre(genre, type) ? genre!.targetWords : BOOK_TYPES[type].targetWords;
 }
 
 /**
