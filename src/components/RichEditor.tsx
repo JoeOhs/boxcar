@@ -46,16 +46,75 @@ interface Props {
   className?: string;
 }
 
+const INLINE = new Set(["B", "STRONG", "I", "EM", "U", "S", "SPAN", "A", "BR", "SUB", "SUP", "CODE", "MARK", "SMALL"]);
+
+/**
+ * Wraps text that sits directly in the editor, outside any paragraph, into paragraphs: one for
+ * each run of loose text and inline formatting. The browser leaves the first words typed into an
+ * empty editor loose (it only starts paragraphs on Enter), and a loose run has no paragraph style
+ * and runs into the paragraph after it. The caret stays where it was. Returns true if it changed anything.
+ */
+export function wrapLooseText(root: HTMLElement): boolean {
+  const selection = root.ownerDocument.getSelection();
+  const keep = selection && selection.rangeCount > 0 && root.contains(selection.anchorNode)
+    ? { anchor: selection.anchorNode!, anchorOffset: selection.anchorOffset, focus: selection.focusNode!, focusOffset: selection.focusOffset }
+    : null;
+  let changed = false;
+  let run: Node[] = [];
+  const flush = () => {
+    if (run.some((n) => (n.textContent ?? "").trim())) {
+      const p = root.ownerDocument.createElement("p");
+      root.insertBefore(p, run[0]);
+      for (const n of run) p.appendChild(n);
+      changed = true;
+    }
+    run = [];
+  };
+  for (const node of Array.from(root.childNodes)) {
+    const loose = node.nodeType === Node.TEXT_NODE || (node instanceof HTMLElement && INLINE.has(node.tagName));
+    if (loose) run.push(node);
+    else flush();
+  }
+  flush();
+  if (changed && keep && root.contains(keep.anchor) && root.contains(keep.focus)) {
+    selection!.setBaseAndExtent(keep.anchor, keep.anchorOffset, keep.focus, keep.focusOffset);
+  }
+  return changed;
+}
+
 /** One editable block of manuscript text. */
 export function EditableHtml({ initialHtml, onChange, onFocus, className }: Props) {
   const ref = useRef<HTMLDivElement>(null);
 
   useLayoutEffect(() => {
-    if (ref.current) ref.current.innerHTML = initialHtml;
+    if (ref.current) {
+      ref.current.innerHTML = initialHtml;
+      // Text saved outside a paragraph (before this was fixed) is put back into one.
+      wrapLooseText(ref.current);
+    }
     document.execCommand("defaultParagraphSeparator", false, "p");
     // Runs once per document: the parent re-mounts this component with a new key.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  /** An empty editor gets an empty paragraph to type into, so the first words are a paragraph too. */
+  function startParagraph() {
+    const root = ref.current;
+    if (!root || root.textContent?.trim() || root.querySelector("p, h1, h2, h3, blockquote, ul, ol, hr")) return;
+    root.innerHTML = "<p><br></p>";
+    const range = document.createRange();
+    range.setStart(root.firstChild!, 0);
+    range.collapse(true);
+    const selection = window.getSelection();
+    selection?.removeAllRanges();
+    selection?.addRange(range);
+  }
+
+  /** Leaving an editor still empty takes the empty paragraph away again, so the "Start writing..." hint shows. */
+  function endEmpty() {
+    const root = ref.current;
+    if (root && !root.textContent?.trim() && /^(<p><br><\/p>)?$/.test(root.innerHTML)) root.innerHTML = "";
+  }
 
   function handlePaste(e: ClipboardEvent<HTMLDivElement>) {
     // Paste as plain text so pasted fonts and colours never leak into the book.
@@ -71,8 +130,15 @@ export function EditableHtml({ initialHtml, onChange, onFocus, className }: Prop
       suppressContentEditableWarning
       spellCheck
       data-hint="Start writing..."
-      onInput={(e) => onChange(e.currentTarget.innerHTML)}
-      onFocus={onFocus}
+      onInput={(e) => {
+        wrapLooseText(e.currentTarget);
+        onChange(e.currentTarget.innerHTML);
+      }}
+      onFocus={() => {
+        startParagraph();
+        onFocus?.();
+      }}
+      onBlur={endEmpty}
       onPaste={handlePaste}
       className={cn("editor-surface prose-manuscript min-h-24", className)}
     />

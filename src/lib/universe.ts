@@ -28,7 +28,8 @@ export const UNIVERSE_KIND_LABEL: Record<UniverseNodeKind, string> = {
   location: "Location",
   situation: "Situation",
   concept: "Concept",
-  item: "Item",
+  // Stored as "item"; shown as Relic: an object that matters to the characters and keeps coming back, not any thing in a scene.
+  item: "Relic",
   faction: "Faction",
   event: "Event",
 };
@@ -38,7 +39,7 @@ export const UNIVERSE_KIND_PLURAL: Record<UniverseNodeKind, string> = {
   location: "Locations",
   situation: "Situations",
   concept: "Concepts",
-  item: "Items",
+  item: "Relics",
   faction: "Factions",
   event: "Events",
 };
@@ -67,7 +68,21 @@ export function newField(label = "", value = ""): UniverseField {
   return { id: newId(), label, value };
 }
 
-/** The colour a tag gives its nodes: a stable hue taken from the tag's name. */
+/** Each kind's colour: the node's colour in the graph and its mark in the manuscript, unless the author picks another. */
+export const KIND_COLOR: Record<UniverseNodeKind, string> = {
+  character: "#14b8a6",
+  location: "#22c55e",
+  situation: "#f59e0b",
+  concept: "#8b5cf6",
+  item: "#f97316",
+  faction: "#ef4444",
+  event: "#3b82f6",
+};
+
+/** The colours offered for a node of its own, beside its kind's colour. */
+export const NODE_COLORS = ["#14b8a6", "#22c55e", "#84cc16", "#f59e0b", "#f97316", "#ef4444", "#ec4899", "#8b5cf6", "#3b82f6", "#06b6d4", "#a8a29e"];
+
+/** The colour a tag gives its label: a stable hue taken from the tag's name. */
 export function tagHue(tag: string): number {
   let hash = 0;
   for (let i = 0; i < tag.length; i++) hash = (hash * 31 + tag.charCodeAt(i)) % 360;
@@ -80,9 +95,83 @@ export function tagStyle(tag: string): { backgroundColor: string; color: string 
   return { backgroundColor: `hsl(${hue} 42% 42%)`, color: "#fff" };
 }
 
-/** A node takes the colour of its first tag, if it has one. */
-export function nodeColor(node: UniverseNode): string | undefined {
-  return node.tags.length > 0 ? `hsl(${tagHue(node.tags[0])} 42% 42%)` : undefined;
+/** A node's colour: the one the author picked, otherwise its kind's colour. */
+export function nodeColor(node: Pick<UniverseNode, "kind" | "color">): string {
+  return node.color ?? KIND_COLOR[node.kind];
+}
+
+/** The words that mean this node in the manuscript: its name and its aliases, longest first, without repeats. */
+export function mentionNames(node: Pick<UniverseNode, "name" | "aliases">): string[] {
+  const names = [node.name, ...(node.aliases ?? [])].map((n) => n.trim()).filter((n) => n.length > 1);
+  const seen = new Set<string>();
+  return names
+    .filter((n) => (seen.has(n.toLowerCase()) ? false : (seen.add(n.toLowerCase()), true)))
+    .sort((a, b) => b.length - a.length);
+}
+
+function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/**
+ * Finds where nodes are mentioned in a text: each name or alias as a whole word. A name with a
+ * capital letter ("Clara") must match its capitals, so the name "Will" is not the word "will";
+ * an all-lower-case one ("the old sword") matches any capitals. Where two names overlap, the
+ * longer wins ("São Salvador" over "Salvador"). Returns the mentions in text order.
+ */
+export function findMentions(text: string, nodes: UniverseNode[]): Mention[] {
+  return mentionFinder(nodes)(text);
+}
+
+export interface Mention {
+  node: UniverseNode;
+  start: number;
+  end: number;
+}
+
+/** findMentions with its patterns built once, for running over many texts (every paragraph of a chapter). */
+export function mentionFinder(nodes: UniverseNode[]): (text: string) => Mention[] {
+  const patterns = nodes.flatMap((node) =>
+    mentionNames(node).map((name) => ({
+      node,
+      pattern: new RegExp(`(?<![\\p{L}\\p{N}])${escapeRegExp(name)}(?![\\p{L}\\p{N}])`, /\p{Lu}/u.test(name) ? "gu" : "giu"),
+    })),
+  );
+  return (text) => {
+    const found: Mention[] = [];
+    for (const { node, pattern } of patterns) {
+      pattern.lastIndex = 0;
+      for (const match of text.matchAll(pattern)) found.push({ node, start: match.index!, end: match.index! + match[0].length });
+    }
+    found.sort((a, b) => a.start - b.start || b.end - b.start - (a.end - a.start));
+    const kept: Mention[] = [];
+    let reach = -1;
+    for (const mention of found) {
+      if (mention.start < reach) continue;
+      kept.push(mention);
+      reach = mention.end;
+    }
+    return kept;
+  };
+}
+
+/** The node a word or phrase already means, if any: one whose name or alias is that word. */
+export function nodeForWord(word: string, nodes: UniverseNode[]): UniverseNode | undefined {
+  const w = word.trim().toLowerCase();
+  return nodes.find((node) => mentionNames(node).some((n) => n.toLowerCase() === w));
+}
+
+/** Makes a word one of a node's names, so every place it appears in the book means that node. */
+export async function addAlias(node: UniverseNode, word: string): Promise<void> {
+  const w = word.trim();
+  if (!w || mentionNames(node).some((n) => n.toLowerCase() === w.toLowerCase())) return;
+  await patchUniverseNode(node.id, { aliases: [...(node.aliases ?? []), w] });
+}
+
+/** Stops a word meaning a node. The node's own name can't be removed this way; rename the node instead. */
+export async function removeAlias(node: UniverseNode, word: string): Promise<void> {
+  const w = word.trim().toLowerCase();
+  await patchUniverseNode(node.id, { aliases: (node.aliases ?? []).filter((a) => a.trim().toLowerCase() !== w) });
 }
 
 /** The Universe of a book, oldest first. undefined while loading. */
@@ -90,13 +179,13 @@ export function useUniverseNodes(manuscriptId: Id): UniverseNode[] | undefined {
   return useLiveQuery(() => db.universeNodes.where("manuscriptId").equals(manuscriptId).sortBy("createdAt"), [manuscriptId]);
 }
 
-export async function createUniverseNode(manuscriptId: Id, kind: UniverseNodeKind): Promise<UniverseNode> {
+export async function createUniverseNode(manuscriptId: Id, kind: UniverseNodeKind, name = ""): Promise<UniverseNode> {
   const now = Date.now();
   const node: UniverseNode = {
     id: newId(),
     manuscriptId,
     kind,
-    name: "",
+    name: name.trim(),
     summary: "",
     tags: [],
     fields: kind === "character" ? characterFields() : [],
@@ -110,7 +199,7 @@ export async function createUniverseNode(manuscriptId: Id, kind: UniverseNodeKin
 
 export async function patchUniverseNode(
   id: Id,
-  changes: Partial<Pick<UniverseNode, "name" | "summary" | "kind" | "tags" | "fields" | "links" | "image">>,
+  changes: Partial<Pick<UniverseNode, "name" | "summary" | "kind" | "tags" | "fields" | "links" | "image" | "aliases" | "color">>,
 ): Promise<void> {
   await db.universeNodes.update(id, { ...changes, updatedAt: Date.now() });
 }
@@ -165,6 +254,8 @@ export function universeToText(nodes: UniverseNode[]): string {
     .map((node) => {
       const head = `[${UNIVERSE_KIND_LABEL[node.kind]}] ${node.name.trim() || "Untitled"}`;
       const tags = node.tags.length > 0 ? ` (tags: ${node.tags.join(", ")})` : "";
+      const aliases = (node.aliases ?? []).filter((a) => a.trim());
+      const also = aliases.length > 0 ? ` (also called: ${aliases.join(", ")})` : "";
       const summary = node.summary.trim() ? LINE_BREAK + node.summary.trim() : "";
       const fields = node.fields
         .filter((field) => field.label.trim() || field.value.trim())
@@ -175,7 +266,7 @@ export function universeToText(nodes: UniverseNode[]): string {
         .filter(Boolean)
         .join(", ");
       const linksLine = links ? `${LINE_BREAK}Connects to: ${links}` : "";
-      return [head + tags + summary, fields, linksLine.replace(/^\n/, "")].filter(Boolean).join(LINE_BREAK);
+      return [head + also + tags + summary, fields, linksLine.replace(/^\n/, "")].filter(Boolean).join(LINE_BREAK);
     })
     .join(LINE_BREAK + LINE_BREAK);
 }

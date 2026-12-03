@@ -1,6 +1,6 @@
 import JSZip from "jszip";
 import type { Chapter, FormatSettings, Manuscript, TrimSize } from "@/db/schema";
-import { bookChapters, chapterLabel, numberChapters, sortChapters } from "./chapters";
+import { bookChapters, chapterLabel, isPart, numberChapters, sortChapters } from "./chapters";
 import { resolveFormat } from "./formatPresets";
 import { escapeHtml } from "./text";
 
@@ -34,11 +34,15 @@ ul, ol { margin: 0 0 1em 1.5em; }
 .chapter > h1 + p, h2 + p, h3 + p, .scenebreak + p { text-indent: 0; }
 .scenebreak { text-align: center; text-indent: 0; margin: 1.2em 0; }
 ${f.dropCaps ? ".chapter > h1 + p::first-letter { float: left; font-size: 3.2em; line-height: 0.85; padding: 0.05em 0.08em 0 0; }" : ""}
+.part { text-align: center; }
+.part > h1 { margin-top: 30%; font-size: 1.9em; }
+.part p { text-indent: 0; text-align: center; font-style: italic; }
+nav ol ol { margin: 0 0 0 1.5em; }
 .titlepage { text-align: center; margin-top: 25%; }
 .titlepage h1 { page-break-before: avoid; margin: 0 0 0.3em 0; }
 .titlepage .subtitle { text-indent: 0; text-align: center; font-style: italic; margin: 0 0 2em 0; }
 .titlepage .author { text-indent: 0; text-align: center; font-size: 1.2em; letter-spacing: 0.1em; }
-.copyright p { text-indent: 0; text-align: left; font-size: 0.85em; margin: 0 0 0.8em 0; }
+.copyright p { text-indent: 0; text-align: start; font-size: 0.85em; margin: 0 0 0.8em 0; }
 .cover { text-align: center; }
 .cover img { max-width: 100%; max-height: 100%; }
 nav ol { list-style: none; margin: 0; padding: 0; }
@@ -87,6 +91,13 @@ export function toXhtmlBody(html: string, sceneBreak: string): string {
 
 function chapterHeadingHtml(chapter: Chapter, number: number | undefined, f: FormatSettings): string {
   const title = escapeHtml(chapter.title.trim());
+  if (isPart(chapter) && number !== undefined) {
+    // A part follows the chapter heading style, with "Part n" in place of "Chapter n".
+    if (/^part\b/i.test(chapter.title.trim())) return `<h1>${title}</h1>`;
+    if (f.headingStyle === "plain") return `<h1>${title || `Part ${number}`}</h1>`;
+    if (f.headingStyle === "numbered" || !title) return `<h1><span class="chapnum">Part ${number}</span></h1>`;
+    return `<h1><span class="chapnum">Part ${number}</span>${title}</h1>`;
+  }
   if (chapter.kind !== "chapter" || number === undefined || f.headingStyle === "plain") {
     return `<h1>${title || "Untitled"}</h1>`;
   }
@@ -96,14 +107,55 @@ function chapterHeadingHtml(chapter: Chapter, number: number | undefined, f: For
 
 /** One chapter as a <section> of XHTML: heading first, then the text. */
 function chapterSection(chapter: Chapter, number: number | undefined, f: FormatSettings): string {
+  if (isPart(chapter)) {
+    return `<section class="part" epub:type="part">${chapterHeadingHtml(chapter, number, f)}${toXhtmlBody(chapter.content, f.sceneBreak)}</section>`;
+  }
   const epubType = chapter.kind === "chapter" ? "chapter" : chapter.kind === "front" ? "frontmatter" : "backmatter";
   return `<section class="chapter" epub:type="${epubType}">${chapterHeadingHtml(chapter, number, f)}${toXhtmlBody(chapter.content, f.sceneBreak)}</section>`;
+}
+
+/**
+ * The table of contents as nested <ol> items: each part's chapters sit in a list inside
+ * the part's item, and front and back matter close any open part. `itemOf` writes one entry.
+ */
+function tocItems(chapters: Chapter[], itemOf: (chapter: Chapter, index: number) => string): string {
+  let html = "";
+  let inPart = false;
+  chapters.forEach((chapter, index) => {
+    const inChapters = chapter.kind === "chapter" && !isPart(chapter);
+    if (inPart && !inChapters) {
+      html += "</ol></li>";
+      inPart = false;
+    }
+    if (isPart(chapter)) {
+      html += `<li>${itemOf(chapter, index)}<ol>`;
+      inPart = true;
+    } else {
+      html += `<li>${itemOf(chapter, index)}</li>`;
+    }
+  });
+  if (inPart) html += "</ol></li>";
+  // An empty <ol> is not valid in an epub navigation document.
+  return html.replace(/<ol><\/ol>/g, "");
+}
+
+/** Languages written right to left, by their primary subtag (F21). */
+const RTL_LANGUAGES = new Set(["ar", "arc", "ckb", "dv", "fa", "he", "iw", "ks", "ku", "ps", "sd", "syr", "ug", "ur", "yi"]);
+
+/** True when a book in this language (a code such as "ar" or "he-IL") is read right to left. */
+export function isRtlLanguage(code: string | undefined): boolean {
+  return RTL_LANGUAGES.has((code ?? "").trim().toLowerCase().split(/[-_]/)[0]);
+}
+
+/** The dir attribute for a right-to-left language, or nothing. */
+function dirAttribute(language: string): string {
+  return isRtlLanguage(language) ? ' dir="rtl"' : "";
 }
 
 function xhtmlDocument(title: string, language: string, body: string): string {
   return `<?xml version="1.0" encoding="utf-8"?>
 <!DOCTYPE html>
-<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" lang="${escapeHtml(language)}" xml:lang="${escapeHtml(language)}">
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" lang="${escapeHtml(language)}" xml:lang="${escapeHtml(language)}"${dirAttribute(language)}>
 <head>
 <meta charset="utf-8"/>
 <title>${escapeHtml(title)}</title>
@@ -235,9 +287,10 @@ export async function buildEpub(manuscriptIn: Manuscript, author: string, chapte
     xhtmlDocument(
       "Contents",
       language,
-      `<nav epub:type="toc" id="toc"><h1>Contents</h1><ol>${entries
-        .map((e) => `<li><a href="${e.href}">${escapeHtml(e.label)}</a></li>`)
-        .join("")}</ol></nav>
+      `<nav epub:type="toc" id="toc"><h1>Contents</h1><ol>${tocItems(
+        chapters,
+        (_, i) => `<a href="${entries[i].href}">${escapeHtml(entries[i].label)}</a>`,
+      )}</ol></nav>
 <nav epub:type="landmarks" hidden="hidden"><ol>${landmarks}</ol></nav>`,
     ),
   );
@@ -283,7 +336,7 @@ ${hasCover ? `<meta name="cover" content="cover-image"/>` : ""}
 <manifest>
 ${manifest.join("\n")}
 </manifest>
-<spine toc="ncx">
+<spine toc="ncx"${isRtlLanguage(language) ? ' page-progression-direction="rtl"' : ""}>
 ${spine.join("\n")}
 </spine>
 </package>`,
@@ -309,16 +362,14 @@ export function buildPreviewDocument(
   const numbers = numberChapters(chapters);
   const trim = TRIM_SIZES[f.trimSize];
   const toc = f.includeTableOfContents
-    ? `<nav><h1>Contents</h1><ol>${chapters
-        .map((c) => `<li>${escapeHtml(chapterLabel(c, numbers.get(c.id), f.headingStyle))}</li>`)
-        .join("")}</ol></nav>`
+    ? `<nav><h1>Contents</h1><ol>${tocItems(chapters, (c) => escapeHtml(chapterLabel(c, numbers.get(c.id), f.headingStyle)))}</ol></nav>`
     : "";
   const body = chapters.map((c) => chapterSection(c, numbers.get(c.id), f)).join("");
   const empty = chapters.length === 0 ? `<p style="text-indent:0;text-align:center">No chapters yet. Write something to see it here.</p>` : "";
 
   // The preview page only differs from the epub by the paper around it.
   return `<!doctype html>
-<html lang="${escapeHtml(manuscript.language || "en")}">
+<html lang="${escapeHtml(manuscript.language || "en")}"${dirAttribute(manuscript.language || "en")}>
 <head>
 <meta charset="utf-8"/>
 <style>${buildCss(f)}</style>

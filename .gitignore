@@ -4,3 +4,7 @@ dist/
 *.log
 .env
 audit-logs/
+test-results/
+playwright-report/
+# Made from WordNet by scripts/build-dictionary.mjs when the dev server or a build starts
+public/dictionary/

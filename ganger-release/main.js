@@ -32,23 +32,40 @@ const server = [path.join(process.resourcesPath, "server"), path.join(__dirname,
 const hasServer = Boolean(server);
 let child = null;
 
-function open(home) {
-  const window = new BrowserWindow({
-    width: 1280,
-    height: 800,
-    autoHideMenuBar: true,
-    webPreferences: { contextIsolation: true, sandbox: true },
-  });
+// The app's own windows: a research item opens in a window of its own ("#research=<id>" on the
+// app's address, see src/lib/researchWindow.ts). Any other address opens in the browser.
+const OWN_WINDOW = /#research=/;
+const WINDOW_PREFERENCES = { contextIsolation: true, sandbox: true };
+
+function guard(window, home) {
   window.webContents.setWindowOpenHandler(({ url }) => {
+    if (url.startsWith(home) && OWN_WINDOW.test(url)) {
+      return {
+        action: "allow",
+        overrideBrowserWindowOptions: { width: 1180, height: 840, autoHideMenuBar: true, webPreferences: WINDOW_PREFERENCES },
+      };
+    }
     if (/^https?:/.test(url) && !url.startsWith(home)) shell.openExternal(url);
     return { action: "deny" };
   });
+  // A research window follows the same rules as the main window.
+  window.webContents.on("did-create-window", (child) => guard(child, home));
   window.webContents.on("will-navigate", (event, url) => {
     if (!url.startsWith(home)) {
       event.preventDefault();
       if (/^https?:/.test(url)) shell.openExternal(url);
     }
   });
+}
+
+function open(home) {
+  const window = new BrowserWindow({
+    width: 1280,
+    height: 800,
+    autoHideMenuBar: true,
+    webPreferences: WINDOW_PREFERENCES,
+  });
+  guard(window, home);
   window.loadURL(home);
   return window;
 }
@@ -137,11 +154,31 @@ async function startServer() {
   app.quit();
 }
 
+// Ollama Cloud sends no CORS headers, so the page cannot call https://ollama.com itself.
+// It calls app://local/__ollama-cloud/... instead (same origin, no CORS check), and this
+// forwards the request from the main process. Only ollama.com is reachable this way.
+// See OLLAMA_CLOUD_PROXY_PATH in src/lib/providers.ts.
+const OLLAMA_CLOUD_PREFIX = "/__ollama-cloud/";
+
+async function forwardToOllamaCloud(request, url) {
+  const target = "https://ollama.com/" + url.pathname.slice(OLLAMA_CLOUD_PREFIX.length) + url.search;
+  const headers = new Headers(request.headers);
+  for (const name of ["origin", "referer", "host", "cookie"]) headers.delete(name);
+  const hasBody = request.method !== "GET" && request.method !== "HEAD";
+  return net.fetch(target, {
+    method: request.method,
+    headers,
+    body: hasBody ? await request.arrayBuffer() : undefined,
+  });
+}
+
 app.whenReady().then(() => {
   if (hasServer) return startServer();
-  protocol.handle("app", (request) =>
-    net.fetch(pathToFileURL(fileFor(new URL(request.url).pathname)).toString()),
-  );
+  protocol.handle("app", (request) => {
+    const url = new URL(request.url);
+    if (url.pathname.startsWith(OLLAMA_CLOUD_PREFIX)) return forwardToOllamaCloud(request, url);
+    return net.fetch(pathToFileURL(fileFor(url.pathname)).toString());
+  });
   open("app://local/");
 });
 

@@ -17,7 +17,7 @@ import {
   type Workspace,
 } from "@/db/schema";
 import { BOOK_TYPES, SCENE_LIST, THREE_ACTS } from "./bookTypes";
-import { sortChapters } from "./chapters";
+import { isPart, sortChapters } from "./chapters";
 import { genreById, type Genre } from "./genres";
 import { childKind, type OutlineNode } from "./outline";
 import { seedRoadmap } from "./roadmap";
@@ -185,11 +185,20 @@ export async function addSeriesBookTo(seriesId: Id): Promise<Manuscript | undefi
 const STAGE_RANK: Record<ManuscriptStatus, number> = { outlining: 0, drafting: 1, editing: 2, formatting: 3, ready: 4 };
 
 /**
- * The word-count goal a new book starts with: its genre's length, else the type's default.
+ * Whether a book's goal follows its genre: only a full-length book (a novel, or the books of a
+ * series) does, since a genre's length is a full book's. A short story or novella keeps its type's.
+ */
+export function goalFollowsGenre(genre: Genre | undefined, type: ManuscriptType): boolean {
+  return genre !== undefined && (type === "novel" || type === "series");
+}
+
+/**
+ * The word-count goal a new book starts with: its genre's length for a full-length book, else the
+ * type's default (a short story aims for about 5,000 words whatever its genre).
  * Shown as a preview while the author picks a genre, and set once the book is created.
  */
 export function goalWordCount(genre: Genre | undefined, type: ManuscriptType): number {
-  return genre?.targetWords ?? BOOK_TYPES[type].targetWords;
+  return goalFollowsGenre(genre, type) ? genre!.targetWords : BOOK_TYPES[type].targetWords;
 }
 
 /**
@@ -202,10 +211,11 @@ export async function patchManuscript(id: Id, changes: Partial<Omit<Manuscript, 
   const current = await db.manuscripts.get(id);
   if (!current) return;
   const next: Partial<Omit<Manuscript, "id">> = { ...changes };
-  if (current.type && next.type !== undefined && next.type !== current.type) delete next.type;
-  if (current.targetWordCount > 0 && next.targetWordCount !== undefined) delete next.targetWordCount;
-  if (current.genre && next.genre !== undefined && next.genre !== current.genre) delete next.genre;
-  if (next.status !== undefined && STAGE_RANK[next.status] < STAGE_RANK[current.status]) delete next.status;
+  // Dexie removes a field that is set to undefined, so an explicit undefined counts as a change too.
+  if (current.type && "type" in next && next.type !== current.type) delete next.type;
+  if (current.targetWordCount > 0 && "targetWordCount" in next) delete next.targetWordCount;
+  if (current.genre && "genre" in next && next.genre !== current.genre) delete next.genre;
+  if ("status" in next && (next.status === undefined || STAGE_RANK[next.status] < STAGE_RANK[current.status])) delete next.status;
   await db.manuscripts.update(id, { ...next, updatedAt: Date.now() });
 }
 
@@ -402,6 +412,7 @@ export async function createChapter(
   kind: ChapterKind,
   title: string,
   content = "",
+  options: { isPart?: boolean } = {},
 ): Promise<Chapter> {
   const same = await db.chapters.where("manuscriptId").equals(manuscriptId).filter((c) => c.kind === kind).toArray();
   const now = Date.now();
@@ -414,6 +425,7 @@ export async function createChapter(
     wordCount: countWords(content),
     status: "draft",
     order: same.length ? Math.max(...same.map((c) => c.order)) + 1 : 0,
+    ...(options.isPart && kind === "chapter" ? { isPart: true } : {}),
     createdAt: now,
     updatedAt: now,
   };
@@ -423,7 +435,7 @@ export async function createChapter(
 
 export async function saveChapter(
   id: Id,
-  changes: { title?: string; content?: string; status?: ChapterStatus },
+  changes: { title?: string; content?: string; status?: ChapterStatus; isPart?: boolean },
 ): Promise<void> {
   const patch: Partial<Chapter> = { ...changes, updatedAt: Date.now() };
   if (changes.content !== undefined) patch.wordCount = countWords(changes.content);
@@ -436,6 +448,15 @@ export async function moveChapter(chapterId: Id, direction: "up" | "down"): Prom
     if (!chapter) return;
     const all = await db.chapters.where("manuscriptId").equals(chapter.manuscriptId).toArray();
     const group = sortChapters(all.filter((c) => c.kind === chapter.kind));
+    if (isPart(chapter)) {
+      // A part moves past the whole neighbouring part, taking its own chapters with it.
+      const parts = group.filter(isPart);
+      const at = parts.findIndex((c) => c.id === chapterId);
+      const neighbour = direction === "up" ? parts[at - 1] : parts[at + 1];
+      if (!neighbour) return;
+      await placePart(group, chapter, direction === "up" ? neighbour.id : (parts[at + 2]?.id ?? null));
+      return;
+    }
     const index = group.findIndex((c) => c.id === chapterId);
     const target = direction === "up" ? index - 1 : index + 1;
     if (index < 0 || target < 0 || target >= group.length) return;
@@ -465,6 +486,38 @@ export function moveChapterTo(chapterId: Id, kind: ChapterKind, beforeId: Id | n
       for (let i = 0; i < oldGroup.length; i++) await db.chapters.update(oldGroup[i].id, { order: i });
     }
   });
+}
+
+/**
+ * Puts a part, with all of its chapters, before another part (or at the end of the
+ * chapters section when `beforeId` is null). A part always lands on a part boundary:
+ * dropped among another part's chapters it goes after that part, so it never splits one.
+ */
+export function movePartTo(partId: Id, beforeId: Id | null): Promise<void> {
+  return db.transaction("rw", db.chapters, async () => {
+    const part = await db.chapters.get(partId);
+    if (!part || !isPart(part)) return;
+    const all = await db.chapters.where("manuscriptId").equals(part.manuscriptId).toArray();
+    await placePart(sortChapters(all.filter((c) => c.kind === "chapter")), part, beforeId);
+  });
+}
+
+/** The reordering shared by `movePartTo` and `moveChapter`. `section` is the chapters section in order. */
+async function placePart(section: Chapter[], part: Chapter, beforeId: Id | null): Promise<void> {
+  const start = section.findIndex((c) => c.id === part.id);
+  if (start < 0) return;
+  let end = start + 1;
+  while (end < section.length && !isPart(section[end])) end++;
+  const block = section.slice(start, end);
+  if (beforeId && block.some((c) => c.id === beforeId)) return;
+  const rest = [...section.slice(0, start), ...section.slice(end)];
+  let at = beforeId ? rest.findIndex((c) => c.id === beforeId) : rest.length;
+  if (at < 0) at = rest.length;
+  while (at < rest.length && !isPart(rest[at])) at++;
+  rest.splice(at, 0, ...block);
+  for (let i = 0; i < rest.length; i++) {
+    if (rest[i].order !== i) await db.chapters.update(rest[i].id, { order: i });
+  }
 }
 
 /** The Scrap bin's chapter for a manuscript, made the first time something is put in the bin. */
@@ -539,10 +592,12 @@ export async function createResearchNote(
   title: string,
   content = "",
   url = "",
+  /** Chosen ahead when the item's window opens before the item is made. */
+  id: Id = newId(),
 ): Promise<ResearchNote> {
   const now = Date.now();
   const note: ResearchNote = {
-    id: newId(),
+    id,
     manuscriptId,
     kind,
     title: title.trim() || "Untitled research",
@@ -558,13 +613,18 @@ export async function createResearchNote(
 
 export async function patchResearchNote(
   id: Id,
-  changes: Partial<Pick<ResearchNote, "title" | "content" | "url" | "shareWithGhostwriter">>,
+  changes: Partial<Pick<ResearchNote, "title" | "content" | "url" | "shareWithGhostwriter" | "format">>,
 ): Promise<void> {
   await db.researchNotes.update(id, { ...changes, updatedAt: Date.now() });
 }
 
+/** Deletes a research item and the conversation about it. */
 export async function deleteResearchNote(id: Id): Promise<void> {
-  await db.researchNotes.delete(id);
+  await db.transaction("rw", db.researchNotes, db.agentMessages, async () => {
+    await db.researchNotes.delete(id);
+    const talk = await db.agentMessages.filter((m) => m.researchId === id).primaryKeys();
+    await db.agentMessages.bulkDelete(talk);
+  });
 }
 
 // ---------------------------------------------------------------------------

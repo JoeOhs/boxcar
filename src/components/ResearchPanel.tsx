@@ -1,69 +1,91 @@
 import { useRef, useState } from "react";
 import { useLiveQuery } from "dexie-react-hooks";
-import { BookOpen, FileUp, Link as LinkIcon, Plus, Sparkles, Trash2 } from "lucide-react";
-import { db, type Id, type ResearchNote } from "@/db/schema";
+import { BookOpen, ExternalLink, FileUp, Link as LinkIcon, Plus, Sparkles, Trash2 } from "lucide-react";
+import { db, newId, type Id, type ResearchNote } from "@/db/schema";
 import { aiReachable, useAiSettings } from "@/lib/ai";
-import { IMPORT_ACCEPT } from "@/lib/documents";
+import { RESEARCH_ACCEPT } from "@/lib/importFormats";
 import { useOnline, useResearchNotes } from "@/lib/hooks";
-import { runResearcher } from "@/lib/researcher";
-import { createResearchNote, deleteResearchNote, patchResearchNote } from "@/lib/store";
+import { startResearch } from "@/lib/researcher";
+import { useResearchCards } from "@/lib/researchCards";
+import { openResearchWindow } from "@/lib/researchWindow";
+import { createResearchNote, deleteResearchNote } from "@/lib/store";
 import { importResearchFile } from "@/lib/research";
 import { cn } from "@/lib/utils";
 import { useApp } from "@/state/AppState";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 
 const KIND_ICON = { note: BookOpen, link: LinkIcon, file: FileUp } as const;
 
+const BLOCKED = "The window was blocked. Allow pop-ups for Boxcar, then click the item to open it.";
+
 /**
  * The research repository, kept beside the writing desk: notes, web links and imported files
- * about the book. Items marked for the Ghostwriter are given to it as background.
+ * (PDFs too) about the book. Each item opens in its own window, with the Researcher to talk to.
+ * Items marked for the Ghostwriter are given to it as background.
  */
 export function ResearchPanel({ manuscriptId }: { manuscriptId: Id }) {
   const notes = useResearchNotes(manuscriptId);
-  const [selectedId, setSelectedId] = useState<Id | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
-  const selected = notes?.find((n) => n.id === selectedId);
   const manuscript = useLiveQuery(() => db.manuscripts.get(manuscriptId), [manuscriptId]);
   const ai = useAiSettings();
   const online = useOnline();
   const { navigate } = useApp();
   const [topic, setTopic] = useState("");
-  const [researching, setResearching] = useState(false);
   const [researchError, setResearchError] = useState<string | null>(null);
+  // A kept or imported item gets its summary card for the Ghostwriter in the background.
+  useResearchCards(notes, ai, aiReachable(ai, online));
+  const drafts = (notes ?? []).filter((n) => n.status);
+  const kept = (notes ?? []).filter((n) => !n.status);
+
+  // A file just added whose window could not open by itself: named in a note and marked in the list.
+  const [added, setAdded] = useState<{ id: Id; title: string } | null>(null);
+
+  /** Opens an item's window; for a new item, before it is made (see openResearchWindow). */
+  function open(id: Id): Window | null {
+    const opened = openResearchWindow(id);
+    setError(opened ? null : BLOCKED);
+    setAdded(null);
+    return opened;
+  }
 
   async function research() {
-    if (!ai || !manuscript || !topic.trim() || researching) return;
-    setResearching(true);
+    if (!ai || !manuscript || !topic.trim()) return;
     setResearchError(null);
+    // The report's window opens at once and shows the Researcher at work; the report is a draft until kept.
+    const id = newId();
+    const opened = open(id);
     try {
-      const created = await runResearcher(ai, manuscript, topic);
+      await startResearch(ai, manuscript, topic, id);
       setTopic("");
-      setSelectedId(created.id);
     } catch (e) {
-      setResearchError(e instanceof Error ? e.message : "The Researcher could not finish.");
-    } finally {
-      setResearching(false);
+      opened?.close();
+      setResearchError(e instanceof Error ? e.message : "The Researcher could not start.");
     }
   }
 
   async function addItem(kind: "note" | "link") {
-    setError(null);
-    const created = await createResearchNote(manuscriptId, kind, kind === "link" ? "New link" : "New note");
-    setSelectedId(created.id);
+    const id = newId();
+    open(id);
+    await createResearchNote(manuscriptId, kind, kind === "link" ? "New link" : "New note", "", "", id);
   }
 
   async function addFile(file: File) {
-    setError(null);
     setBusy(true);
+    setError(null);
+    setAdded(null);
+    // The window is tried while the file is read. Choosing a file is not a click, so a browser
+    // may refuse it; that is not a failure: the item is added and marked, ready to click.
+    const id = newId();
+    const opened = openResearchWindow(id);
     try {
-      const created = await importResearchFile(manuscriptId, file);
-      setSelectedId(created.id);
+      const note = await importResearchFile(manuscriptId, file, id);
+      if (!opened) setAdded({ id, title: note.title });
     } catch (e) {
+      opened?.close();
       setError(e instanceof Error ? e.message : "That file could not be read.");
     } finally {
       setBusy(false);
@@ -74,14 +96,53 @@ export function ResearchPanel({ manuscriptId }: { manuscriptId: Id }) {
   async function remove(note: ResearchNote) {
     if (!window.confirm(`Delete "${note.title || "this research"}"?`)) return;
     await deleteResearchNote(note.id);
-    setSelectedId(null);
   }
+
+  const row = (note: ResearchNote) => {
+    const Icon = KIND_ICON[note.kind];
+    return (
+      <li key={note.id} className={cn("group flex items-center gap-1 rounded-md", added?.id === note.id && "bg-primary/10 ring-1 ring-primary/40")}>
+        <button
+          onClick={() => open(note.id)}
+          title="Open in its own window"
+          className="flex min-w-0 flex-1 items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm transition-colors hover:bg-accent/50"
+        >
+          <Icon className="size-3.5 shrink-0 text-muted-foreground" />
+          <span className="min-w-0 flex-1 truncate">{note.title || "Untitled"}</span>
+          {note.status === "researching" ? (
+            <Badge variant="warning" className="animate-pulse">Researching</Badge>
+          ) : note.status === "draft" ? (
+            <Badge variant="warning">{note.error ? "Failed" : "Draft"}</Badge>
+          ) : note.format === "pdf" ? (
+            <span className="text-[10px] uppercase text-muted-foreground">pdf</span>
+          ) : null}
+          {note.status ? null : (
+            <span
+              title={note.shareWithGhostwriter ? "The Ghostwriter can read this" : "Hidden from the Ghostwriter"}
+              className={cn("size-2 shrink-0 rounded-full", note.shareWithGhostwriter ? "bg-primary" : "bg-muted-foreground/40")}
+            />
+          )}
+          <ExternalLink className="size-3 shrink-0 text-muted-foreground opacity-0 group-hover:opacity-100" />
+        </button>
+        {note.status === "researching" ? null : (
+          <button
+            title="Delete"
+            aria-label={`Delete ${note.title || "this research"}`}
+            className="rounded p-1 text-muted-foreground opacity-0 hover:text-foreground group-hover:opacity-100 focus:opacity-100"
+            onClick={() => void remove(note)}
+          >
+            <Trash2 className="size-3.5" />
+          </button>
+        )}
+      </li>
+    );
+  };
 
   return (
     <aside className="flex w-80 shrink-0 flex-col border-l border-border" aria-label="Research">
       <div className="flex shrink-0 items-center justify-between border-b border-border px-4 py-2">
         <h2 className="font-serif text-sm font-semibold">Research</h2>
-        <span className="text-xs text-muted-foreground">{notes?.length ?? 0} items</span>
+        <span className="text-xs text-muted-foreground">{kept.length} items</span>
       </div>
       <div className="flex shrink-0 flex-wrap gap-1 border-b border-border px-3 py-2">
         <Button size="sm" variant="outline" onClick={() => void addItem("note")}>
@@ -96,7 +157,7 @@ export function ResearchPanel({ manuscriptId }: { manuscriptId: Id }) {
         <input
           ref={fileRef}
           type="file"
-          accept={IMPORT_ACCEPT}
+          accept={RESEARCH_ACCEPT}
           aria-label="Choose a research file"
           className="sr-only"
           onChange={(e) => {
@@ -110,7 +171,7 @@ export function ResearchPanel({ manuscriptId }: { manuscriptId: Id }) {
           <Sparkles className="size-3.5" /> Researcher
         </p>
         <p className="text-xs text-muted-foreground">
-          Name a topic. The Researcher reads the book's brief and brings back notes, saved here as an item you can edit.
+          Name a topic. The Researcher's report opens in its own window, where you can talk it over, then keep it as .md or .pdf, or discard it.
         </p>
         <Textarea
           value={topic}
@@ -133,117 +194,34 @@ export function ResearchPanel({ manuscriptId }: { manuscriptId: Id }) {
         <Button
           size="sm"
           className="w-full"
-          disabled={!ai || !manuscript || !topic.trim() || researching || !aiReachable(ai, online)}
+          disabled={!ai || !manuscript || !topic.trim() || !aiReachable(ai, online)}
           onClick={() => void research()}
         >
-          <Sparkles /> {researching ? "Researching..." : "Research this topic"}
+          <Sparkles /> Research this topic
         </Button>
         {researchError ? <p className="text-xs text-destructive">{researchError}</p> : null}
       </div>
       {error ? <p className="px-4 pt-2 text-xs text-destructive">{error}</p> : null}
+      {added ? (
+        <p className="px-4 pt-2 text-xs text-muted-foreground">
+          Added “{added.title}”. Click it below to open it with the Researcher.
+        </p>
+      ) : null}
       <div className="min-h-0 flex-1 overflow-y-auto">
-        {notes === undefined ? null : notes.length === 0 ? (
+        {drafts.length > 0 ? (
+          <div className="border-b border-border p-2">
+            <p className="px-2 pb-1 text-[11px] uppercase tracking-wide text-muted-foreground">Reports waiting for you</p>
+            <ul className="space-y-0.5">{drafts.map(row)}</ul>
+          </div>
+        ) : null}
+        {notes === undefined ? null : kept.length === 0 ? (
           <p className="p-4 text-sm text-muted-foreground">
-            Keep the facts, places, quotes and links you need while you write. Add a note, a link, or a file (.txt, .md, .html, .docx or .epub).
+            Keep the facts, places, quotes and links you need while you write. Add a note, a link, or a file (.pdf, .txt, .md, .html, .docx or .epub).
           </p>
         ) : (
-          <ul className="space-y-0.5 p-2">
-            {notes.map((note) => {
-              const Icon = KIND_ICON[note.kind];
-              return (
-                <li key={note.id}>
-                  <button
-                    onClick={() => setSelectedId(note.id)}
-                    className={cn(
-                      "flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm transition-colors",
-                      note.id === selectedId ? "bg-accent font-medium" : "hover:bg-accent/50",
-                    )}
-                  >
-                    <Icon className="size-3.5 shrink-0 text-muted-foreground" />
-                    <span className="min-w-0 flex-1 truncate">{note.title || "Untitled"}</span>
-                    <span
-                      title={note.shareWithGhostwriter ? "The Ghostwriter can read this" : "Hidden from the Ghostwriter"}
-                      className={cn("size-2 shrink-0 rounded-full", note.shareWithGhostwriter ? "bg-primary" : "bg-muted-foreground/40")}
-                    />
-                  </button>
-                </li>
-              );
-            })}
-          </ul>
+          <ul className="space-y-0.5 p-2">{kept.map(row)}</ul>
         )}
-        {selected ? <ResearchForm key={selected.id} note={selected} onDelete={() => void remove(selected)} /> : null}
       </div>
     </aside>
-  );
-}
-
-function ResearchForm({ note, onDelete }: { note: ResearchNote; onDelete: () => void }) {
-  const [title, setTitle] = useState(note.title);
-  const [url, setUrl] = useState(note.url);
-  const [content, setContent] = useState(note.content);
-  const safeLink = /^https?:\/\//i.test(url.trim()) ? url.trim() : "";
-
-  return (
-    <div className="space-y-3 border-t border-border p-4">
-      <div className="space-y-1">
-        <Label htmlFor="r-title">Title</Label>
-        <Input
-          id="r-title"
-          value={title}
-          onChange={(e) => {
-            setTitle(e.target.value);
-            void patchResearchNote(note.id, { title: e.target.value });
-          }}
-        />
-      </div>
-      {note.kind === "link" ? (
-        <div className="space-y-1">
-          <Label htmlFor="r-url">Web address</Label>
-          <Input
-            id="r-url"
-            value={url}
-            hint="https://"
-            onChange={(e) => {
-              setUrl(e.target.value);
-              void patchResearchNote(note.id, { url: e.target.value });
-            }}
-          />
-        </div>
-      ) : null}
-      <div className="space-y-1">
-        <Label htmlFor="r-content">{note.kind === "link" ? "What to remember from it" : "Text"}</Label>
-        <Textarea
-          id="r-content"
-          rows={10}
-          value={content}
-          hint="Facts, quotes, places, dates..."
-          onChange={(e) => {
-            setContent(e.target.value);
-            void patchResearchNote(note.id, { content: e.target.value });
-          }}
-        />
-      </div>
-      <label className="flex items-center gap-2 text-sm">
-        <input
-          type="checkbox"
-          checked={note.shareWithGhostwriter}
-          onChange={(e) => void patchResearchNote(note.id, { shareWithGhostwriter: e.target.checked })}
-          className="size-4 accent-primary"
-        />
-        The Ghostwriter can use this
-      </label>
-      <div className="flex items-center justify-between">
-        {safeLink ? (
-          <a href={safeLink} target="_blank" rel="noreferrer" className="text-xs underline">
-            Open the link
-          </a>
-        ) : (
-          <span />
-        )}
-        <Button variant="ghost" size="sm" onClick={onDelete}>
-          <Trash2 /> Delete
-        </Button>
-      </div>
-    </div>
   );
 }
